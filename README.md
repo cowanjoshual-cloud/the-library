@@ -238,3 +238,9 @@ Each interaction creates an open Markdown document (e.g. `library/entries/entry_
    - Structured JSON input and output.
 5. **Final Synthesis & Resolution**: The completed resolution.
 6. **Network & Graph Linkages**: Clickable links connecting this folio to related memory nodes.
+
+---
+
+## License
+
+MIT License — see [LICENSE](LICENSE) for the full text.
