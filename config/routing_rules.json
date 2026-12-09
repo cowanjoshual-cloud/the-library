@@ -1,0 +1,86 @@
+{
+  "rules": {
+    "conversational": [
+      "hello",
+      "hey",
+      "hi",
+      "how are you",
+      "thank you",
+      "thanks"
+    ],
+    "system_identity": [
+      "what are you running",
+      "what model",
+      "what stack",
+      "who are you",
+      "what is your name",
+      "are you there"
+    ],
+    "code": [
+      "calculate",
+      "compute",
+      "run code",
+      "python code",
+      "fibonacci",
+      "math",
+      "eval",
+      "execute code"
+    ],
+    "file": [
+      "list files",
+      "directory",
+      "read file",
+      "read todo",
+      "list sessions"
+    ],
+    "search": [
+      "price",
+      "bitcoin",
+      "btc",
+      "weather",
+      "search",
+      "today",
+      "current",
+      "cost"
+    ],
+    "self_modification": [
+      "yourself",
+      "the library itself",
+      "your own",
+      "your code",
+      "your source",
+      "self-modify",
+      "self modify",
+      "rewrite your",
+      "patch your",
+      "fix your",
+      "improve your",
+      "edit your",
+      "add a panel",
+      "create a panel",
+      "new panel",
+      "hot reload",
+      "reload module"
+    ],
+    "terminal": [
+      "terminal",
+      "ollama",
+      "shell",
+      "command",
+      "ps "
+    ],
+    "terminal_filler": [
+      "in the terminal",
+      "in a terminal",
+      "in terminal",
+      "in the shell",
+      "in shell",
+      "and then tell me",
+      "then tell me",
+      "and give me the result",
+      "let me know",
+      "for me",
+      "please"
+    ]
+  }
+}

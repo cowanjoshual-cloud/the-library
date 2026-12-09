@@ -1,0 +1,240 @@
+# 🏛️ The Library
+
+> **An Agent Architecture Centered on an Open, Trackable Library of Memory and Decoupled Panels.**
+
+---
+
+## 💡 The Philosophy & Vision
+
+Traditional agent architectures dump the entire conversation history along with a huge array of tools (JSON schemas) directly into a single LLM prompt. This creates context clutter, hallucinations, fragile reasoning, high token costs, and opaque black-box execution.
+
+**The Library flips this paradigm:**
+1. **The Agent IS the Library**: Memory is not an opaque vector database or hidden cache. Instead, the agent is a living, open library of human-readable Markdown folios (`library/entries/*.md`).
+2. **Every Step is Logged**: Not just input and output, but **every single step in between and how it functioned** is written into the active Markdown folio.
+3. **Decoupled Panels (No Tool Dumps)**: Capabilities (web search, prompt optimization, model selection, code execution) are isolated into independent **Panels** that can be added and modified dynamically from within the agent program. The LLM never sees a massive tool dump.
+4. **Stateful "Bounce Back and Forth" Coordination**: 
+   - A user prompt arrives and goes to **The Library**.
+   - The Library's goal is to **complete the Library Entry**.
+   - The Library recalls relevant prior folios/nodes from memory and adds them to the entry.
+   - The entry is dispatched to the **Prompt Router**.
+   - The Router bounces the task to the **Prompt Optimizer Panel**, which isolates the exact targeted query (e.g., recognizing that while conversational preamble is good context, the downstream search panel only needs `"current price of bitcoin"`).
+   - The Router bounces the optimized query to the **Search Panel**, which retrieves live data without the core LLM ever dealing with raw search tools.
+   - The Search Panel returns the exact response:
+     ```text
+     Todays price of bitcoin **November 2, 2026** is $76,727.89
+     ```
+   - The Library synthesizes the entry, closes the folio, and saves the open Markdown document to disk.
+
+---
+
+## 🧠 Autonomous Router & Model Strategy (24GB VRAM Budget)
+
+The Router is an autonomous reasoning coordinator:
+- **No Hardcoded If/Else Trajectories**: At each bounce, the Router inspects the active `LibraryEntry`, reflects on what prior panels returned, decides the next panel and payload, and self-corrects if a panel fails.
+- **VRAM Efficiency**: The Router runs on a lightweight model (`qwen3.5:2b`, occupying only **2.8 GB VRAM**). This leaves **>21 GB of your 24GB VRAM** completely free for heavier reasoning or synthesis models (e.g. 14B/27B) or parallel panel workers.
+- **Why not `d3:4b`?**: `d3:4b` in Ollama is configured with a specialized classification/decision renderer (meant for single boolean questions like `--ask "Is this a refund?"`), whereas `qwen3.5:2b` or `lfm3:latest` (1.1 GB) handle structured JSON trajectory routing and reflection natively.
+
+---
+
+## 📂 Project Architecture
+
+```
+the-library/
+├── main.py                 # Central orchestrator: 'TheLibrary' agent and interactive CLI
+├── memory.py               # Human-readable LibraryEntry folio engine & TheLibraryMemory graph
+├── router_dynamic.py       # Autonomous Decision & Reflection Router
+├── panels.py               # Core Panels: CodeRunner, FileManager, WebReader, Search, Optimizer
+├── gateway.py              # Secure ToolGateway (subprocess sandbox, crypto API, web fetch)
+├── session_manager.py      # Session management with JSON and Markdown transcript logs
+├── model_registry.py       # Local GGUF and Ollama model capability discovery
+├── test_suite.py           # Verification test suite (5 comprehensive suites)
+└── library/
+    ├── entries/            # Human-readable Markdown folios for every interaction
+    └── sessions/           # Session indexes and conversation graphs
+```
+
+---
+
+## 🎛️ Built-in Core Functional Panels
+
+| Panel | Identifier | Capabilities | Description |
+| :--- | :--- | :--- | :--- |
+| **Prompt Optimizer** | `prompt_optimizer` | `prompt_optimization`, `context_distillation` | Isolates target queries and strips noisy conversational preambles. |
+| **Search Panel** | `search_panel` | `web_search`, `crypto_price`, `live_data` | Fetches live market quotes and web facts via secure gateway. |
+| **Code Runner** | `code_runner` | `code_execute`, `computation` | Sandboxed Python code execution for math, data, and algorithms. |
+| **Workspace File System** | `file_manager` | `file_read`, `file_write`, `file_list` | Sandboxed file I/O and directory inspection in the workspace. |
+| **Web Deep Reader** | `web_reader` | `web_fetch_page`, `article_extraction` | Fetches full web pages, strips HTML, and extracts clean article text. |
+| **Model Selection** | `model_selector` | `model_discovery`, `weight_verification` | Inspects and validates local Ollama and GGUF model weights. |
+
+---
+
+## ⚡ Quick Start
+
+### 1. Run the Architecture Demonstration
+```bash
+git clone https://github.com/cowanjoshual-cloud/the-library.git
+cd the-library
+python3 main.py
+```
+This runs the full end-to-end demonstration:
+- Ingests the Bitcoin research inquiry.
+- Bounces through Router -> Prompt Optimizer -> Search Panel -> Library.
+- Produces live Bitcoin price and current date.
+- Dynamically registers a custom panel at runtime.
+- Runs a multi-turn follow-up that recalls memory from the first folio.
+
+### 2. Launch the Interactive REPL
+```bash
+python3 main.py --interactive
+```
+Commands in the REPL:
+- `/panels`: List currently registered panels.
+- `/entries`: List persisted markdown folios.
+- `/help`: Show command help.
+- `/quit`: Exit.
+
+### 3. Run the Offline Test Suite
+```bash
+python3 -m pytest tests/ -q
+```
+Validates:
+- Exact format: `Todays price of bitcoin **<current date>** is $<price>`
+- Human-readable Markdown step verification
+- Memory graph recall across folios
+- Dynamic runtime panel addition and modification
+
+---
+
+## 🔒 Security Model & Configuration
+
+The Library is designed for local-first, single-user operation. Key security boundaries:
+
+### GUI Binding (Default: Localhost Only)
+The web GUI binds to `127.0.0.1:8765` by default. The panel API has no authentication.
+```bash
+# Default (secure): localhost only
+python3 gui.py
+
+# Override via env (use with reverse proxy + auth in production)
+LIBRARY_GUI_HOST=0.0.0.0 python3 gui.py
+```
+
+### Self-Modification Guard (Project-Local by Default)
+The `self_modifier` panel and live panel hot-reload are restricted to the project directory.
+```bash
+# Default: reads/writes only inside the project directory
+python3 main.py
+
+# Opt-out (allows arbitrary filesystem access - USE WITH CAUTION)
+LIBRARY_ALLOW_OUTSIDE_PROJECT=1 python3 main.py
+```
+
+### Open Access Toggle (Runtime)
+The `ToolGateway` exposes an `open_access` mode for external callers (disabled by default).
+```bash
+LIBRARY_OPEN_ACCESS=1 python3 main.py
+```
+
+### Environment Variables Summary
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `LIBRARY_GUI_HOST` | `127.0.0.1` | GUI bind address |
+| `LIBRARY_ALLOW_OUTSIDE_PROJECT` | `0` | Allow self-modifier/terminal outside project |
+| `LIBRARY_OPEN_ACCESS` | `0` | Enable unauthenticated gateway access |
+
+### Runtime Data (Gitignored)
+
+`library/entries/`, `library/activity/`, `library/archive/`, `library/graph_state.json`, `library/knowledge/`, and `sessions/` are runtime data generated by the agent. They are gitignored and recreated on first run, so the public repository contains the engine rather than a personal memory store.
+
+---
+
+## 📊 Offline Retrieval Evaluation
+
+Validate memory recall quality without any LLM calls:
+
+```bash
+# Run 50-case eval (targets: relevant@5 >= 48/50, duplicate_pairs < 0.5, unique >= 2.6)
+python3 retrieval_eval.py --limit 50
+
+# Quick 20-case smoke test
+python3 retrieval_eval.py --limit 20
+```
+
+Outputs JSON with per-case detail and a summary:
+```json
+{
+  "summary": {
+    "cases": 50,
+    "relevant_at_k": 50,
+    "duplicate_pairs_avg": 0.06,
+    "unique_avg": 2.68,
+    "top_k": 5,
+    "depth": 1
+  }
+}
+```
+
+---
+
+## 🤖 Model Endpoints
+
+The Library expects an OpenAI-compatible/llama.cpp or Ollama endpoint. Point panels at your own models in `config/models.json` or `config/panel_models.json`; model paths are machine-specific, so edit them for your setup.
+
+| Endpoint | Port | Notes |
+| :--- | :--- | :--- |
+| llama.cpp server | 18435 | OpenAI-compatible `/v1` endpoint; example alias `AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:Q8_0` |
+| Ollama | 11434 | `/api/tags` discovery; falls back to `config/model_roles.json` when unavailable |
+
+The author's local setup used a llama.cpp server on 18435 with Ollama stopped. Keep any API key outside the repository (environment variable or secret manager).
+
+---
+
+## 🧩 Adding and Modifying Panels at Runtime
+
+Panels can be registered and configured dynamically from within the agent program:
+
+```python
+from main import TheLibrary
+from panels import CustomPanel
+
+lib = TheLibrary()
+
+# 1. Define custom panel handler
+def sentiment_analyzer(input_data, context=None):
+    text = input_data.get("text", "")
+    return {
+        "origin": "sentiment_panel",
+        "status": "success",
+        "data": {"sentiment": "bullish", "confidence": 0.95},
+        "functioning": f"Analyzed sentiment of {len(text)} characters."
+    }
+
+# 2. Register panel dynamically
+panel = CustomPanel(
+    panel_id="crypto_sentiment",
+    name="Crypto Sentiment Analyzer",
+    description="Analyzes market sentiment from headlines and social data.",
+    capabilities=["sentiment_analysis"],
+    handler=sentiment_analyzer
+)
+lib.add_panel(panel)
+
+# 3. Modify panel at runtime
+lib.modify_panel("crypto_sentiment", description="Updated description for high-frequency sentiment.")
+```
+
+---
+
+## 📄 Structure of a Generated Library Folio
+
+Each interaction creates an open Markdown document (e.g. `library/entries/entry_20261102_152228_hey_there_im_researching.md`):
+
+1. **Folio Metadata Table**: Entry ID, Created At, Status, Session, Tags, and Linked Folios.
+2. **Initial Inquiry & Entry Objective**: The raw user prompt and agent goal.
+3. **Recalled Memory & Context Trails**: Prior folios and graph nodes traversed.
+4. **Execution Narrative: Step-by-Step Functioning**:
+   - Every bounce and panel call with timestamps.
+   - **How it Functioned**: Detailed explanation of the logic and transformations.
+   - Structured JSON input and output.
+5. **Final Synthesis & Resolution**: The completed resolution.
+6. **Network & Graph Linkages**: Clickable links connecting this folio to related memory nodes.
