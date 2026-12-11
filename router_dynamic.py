@@ -88,13 +88,61 @@ class DynamicRouter:
         entry: LibraryEntry,
         session_history: Optional[List[Dict[str, str]]] = None,
         max_bounces: int = 6,
-        synthesis_model: Optional[str] = None
+        synthesis_model: Optional[str] = None,
+        checkpoint=None
     ) -> Dict[str, Any]:
         """
         Coordinates the stateful bounce loop to fulfill and complete the LibraryEntry.
         At each bounce, the router reflects on the trajectory and decides the next step.
         """
         user_prompt = entry.user_prompt
+        latest_context = {}
+
+        def persist(event):
+            nonlocal latest_context
+            if checkpoint:
+                try:
+                    result = checkpoint(entry, event) or {}
+                    latest_context = {**latest_context, **result}
+                    entry.working_context = latest_context
+                except Exception as exc:
+                    entry.add_step(
+                        panel_id="memory", action="checkpoint_error",
+                        input_data={"event": event},
+                        functioning_explanation="Could not persist or retrieve a router checkpoint.",
+                        output_data={"error": str(exc)}
+                    )
+            return latest_context
+
+        def update_soul(location, next_need):
+            soul_panel = self.registry.get("soul")
+            if not soul_panel:
+                return {}
+            prior = entry.steps[-1].to_dict() if entry.steps else None
+            result = soul_panel.execute({
+                "entry_id": entry.id, "location": location, "phase": "before_panel",
+                "next_need": next_need or user_prompt,
+                "memory_refs": [
+                    item.get("entry_id") or item.get("id")
+                    for item in latest_context.get("memory_context", [])[:6]
+                ],
+                "last_step": prior
+            }, context={"entry_id": entry.id, "caller": "router"})
+            data = result.get("data", {})
+            soul_context = data.get("soul_context", "")
+            entry.add_step(
+                panel_id="soul", action="reload_and_locate",
+                input_data={"location": location, "next_need": next_need or user_prompt},
+                functioning_explanation=result.get("functioning", "Soul reloaded."),
+                output_data={"state": data.get("state"), "soul_context": soul_context}
+            )
+            persist("soul_location:" + location)
+            return {
+                "soul_context": soul_context,
+                "identity": data.get("identity", ""),
+                "self_guide": data.get("self_guide", "")
+            }
+
         history = session_history or []
         self._synth_model = synthesis_model or role_model("synthesis")
         available_panels = self.registry.list_panels()
@@ -106,9 +154,11 @@ class DynamicRouter:
 
         while current_bounce < max_bounces:
             current_bounce += 1
+            # The router is a room too: reload identity/location and checkpoint
+            # its compact state before every fresh routing-model request.
+            update_soul("router", user_prompt)
             print(f" [AutonomousRouter] Bounce {current_bounce}/{max_bounces}: Reflecting on entry state...")
 
-            # 1. Ask the Router Model to Reflect and Decide the Next Step
             decision = self._reflect_and_decide(
                 entry=entry,
                 available_panels=available_panels,
@@ -152,6 +202,8 @@ class DynamicRouter:
                 }
             )
 
+            persist("route_decision")
+
             # 3. Check for Completion
             if is_complete or synthesis:
                 final_answer = synthesis if synthesis else self._extract_latest_result(entry)
@@ -171,29 +223,40 @@ class DynamicRouter:
                 final_answer = self._extract_latest_result(entry)
                 break
 
-            # If target panel is not prompt_optimizer and hasn't just been optimized for this panel,
-            # run prompt_optimizer to inject memory and rewrite the prompt specifically for this panel!
             has_just_optimized = any(
-                s.panel_id == "prompt_optimizer" and 
-                isinstance(s.output_data, dict) and 
-                s.output_data.get("target_panel") == next_panel_id
+                s.panel_id == "prompt_optimizer"
+                and isinstance(s.output_data, dict)
+                and s.output_data.get("target_panel") == next_panel_id
                 for s in reversed(entry.steps[-2:])
             ) if entry.steps else False
+            should_optimize = (
+                next_panel_id != "prompt_optimizer"
+                and next_panel_id != "self_modifier"
+                and not has_just_optimized
+                and self.registry.has_panel("prompt_optimizer")
+            )
+            next_need = input_payload.get("query") or input_payload.get("prompt") or input_payload.get("code") or user_prompt
+            soul_context = update_soul("prompt_optimizer" if should_optimize else panel.id, next_need)
 
             # Self-modifier receives structured action payloads (action/path/old/new);
             # rewriting those through the optimizer would corrupt them, so it is exempt.
-            if next_panel_id != "prompt_optimizer" and next_panel_id != "self_modifier" \
-                    and not has_just_optimized and self.registry.has_panel("prompt_optimizer"):
+            if should_optimize:
                 opt_panel = self.registry.get("prompt_optimizer")
                 print(f" [AutonomousRouter] -> Prompt Optimizer rewriting prompt with memory injection for '{panel.name}' (`{panel.id}`)...")
                 opt_input = {
                     "prompt": input_payload.get("query") or input_payload.get("prompt") or input_payload.get("code") or entry.user_prompt,
                     "target_panel": panel.id,
                     "history": history,
-                    "inject_memory": True
+                    "inject_memory": True,
+                    "recalled_context": latest_context.get("memory_context", []),
+                    "soul_context": soul_context.get("soul_context", "")
                 }
                 opt_result = opt_panel.execute(opt_input, context={"entry_id": entry.id, "caller": "router"})
                 opt_data = opt_result.get("data", {})
+                if isinstance(opt_data.get("optimized_payload"), dict):
+                    opt_data["optimized_payload"].setdefault("document_context", latest_context.get("document_context", []))
+                    opt_data["optimized_payload"].setdefault("memory_context", latest_context.get("memory_context", []))
+                    opt_data["optimized_payload"]["soul_context"] = soul_context.get("soul_context", "")
 
                 # Record prompt optimization step in the Library folio for complete visibility
                 entry.add_step(
@@ -203,6 +266,8 @@ class DynamicRouter:
                     functioning_explanation=opt_result.get("functioning") or f"Distilled prompt with memory injection for {panel.name}.",
                     output_data=opt_data
                 )
+
+                persist("prompt_optimized")
 
                 # Merge optimized payload while preserving structured fields set by the router
                 if opt_data.get("optimized_payload") and isinstance(opt_data["optimized_payload"], dict):
@@ -218,8 +283,19 @@ class DynamicRouter:
             # 5. Execute Panel & Log Execution Step
             print(f" [AutonomousRouter] -> Dispatching to panel '{panel.name}' (`{panel.id}`) with action '{action}'...")
             try:
+                if should_optimize:
+                    soul_context = update_soul(panel.id, input_payload.get("query") or input_payload.get("prompt") or user_prompt)
                 # Ensure appropriate payload structure
                 prepared_input = self._prepare_panel_input(panel.id, input_payload, entry, history)
+                if isinstance(prepared_input, dict) and soul_context:
+                    prepared_input.setdefault("soul_context", soul_context.get("soul_context", ""))
+                entry.add_step(
+                    panel_id="AutonomousRouter", action="panel_dispatch",
+                    input_data={"panel": panel.id, "action": action, "prepared_input": prepared_input},
+                    functioning_explanation=f"Persisted dispatch context before invoking {panel.id}.",
+                    output_data={"status": "dispatching"}
+                )
+                persist("panel_dispatch")
                 import activity
                 activity.set_live(panel.id, "running")
                 try:
@@ -237,6 +313,8 @@ class DynamicRouter:
                     output_data=panel_result.get("data", panel_result)
                 )
 
+                persist("panel_result")
+
                 # Check if this panel provided the definitive final answer (e.g. search panel result)
                 if panel.id == "search_panel" and "data" in panel_result:
                     data = panel_result["data"]
@@ -253,6 +331,7 @@ class DynamicRouter:
                     functioning_explanation=f"Panel encountered execution error: {e}. Router will reflect and self-correct.",
                     output_data={"error": str(e)}
                 )
+                persist("panel_error")
 
         # Final Synthesis and Folio Completion
         if not final_answer:
@@ -265,11 +344,16 @@ class DynamicRouter:
         # ls listing) pass through untouched.
         raw_final = final_answer
         if self._needs_synthesis(entry, final_answer):
-            composed = self._synthesize(user_prompt, entry.steps, entry.recalled_context)
+            synthesis_soul = update_soul("final_synthesis", user_prompt)
+            composed = self._synthesize(
+                user_prompt, entry.steps, entry.recalled_context,
+                soul_context=synthesis_soul.get("soul_context", "")
+            )
             if composed:
                 final_answer = composed
 
         entry.complete(synthesis=final_answer, tags=self._infer_tags(user_prompt))
+        persist("entry_complete")
 
         result = {
             "status": "success",
@@ -305,34 +389,12 @@ class DynamicRouter:
                     "output_summary": str(s.output_data)[:200]
                 })
 
-        # Check if already fulfilled before prompting
-        has_search_result = any(
-            s.panel_id == "search_panel" and isinstance(s.output_data, dict) and s.output_data.get("result")
-            for s in entry.steps
-        )
-        if has_search_result:
-            search_step = next(s for s in entry.steps if s.panel_id == "search_panel")
-            res_text = search_step.output_data.get("result", "")
-            return {
-                "reflection": "Search panel successfully retrieved the required external data. Entry objective is fulfilled.",
-                "is_complete": True,
-                "synthesis": res_text
-            }
-
-        # Deterministic-first reflection: the state machine resolves every
-        # unambiguous case (greetings, arithmetic, code, files, URLs, search,
-        # terminal) instantly and reliably. It flags the one genuinely
-        # ambiguous case (the generic first-step fallback) with confident=False.
-        decision = self._deterministic_reflection(entry)
-        if decision.get("confident", True):
-            return decision
-
-        # Ambiguous case: let the fast router LLM pick the panel, falling back
-        # to the deterministic decision if the LLM is unavailable or unparseable.
+        # Each router transition is a fresh single-turn LLM request. Deterministic
+        # routing is the offline fallback and never resumes a model conversation.
         llm_decision = self._llm_reflection(entry, available_panels, history)
         if llm_decision:
             return llm_decision
-        return decision
+        return self._deterministic_reflection(entry)
 
     def _llm_reflection(
         self,
@@ -345,23 +407,39 @@ class DynamicRouter:
         on any failure so the caller falls back to the deterministic decision.
         Uses /api/chat with a generous timeout to cover a cold model load."""
         panel_descriptions = "\n".join(
-            f"- {p['id']}: {p.get('description', '')} [capabilities: {', '.join(p.get('capabilities', []))}]"
-            for p in available_panels
+            f"- {p['id']}: {p.get('description', '')[:120]} "
+            f"[{', '.join(p.get('capabilities', []))}]"
+            for p in available_panels[:24]
         )
-        steps_summary = []
-        for s in entry.steps:
-            if s.panel_id != "AutonomousRouter":
-                steps_summary.append(f"[{s.panel_id}] {str(s.output_data)[:160]}")
+        recent_steps = [
+            f"[{s.panel_id}/{s.action}] {str(s.output_data)[:180]}"
+            for s in entry.steps if s.panel_id not in ("AutonomousRouter", "soul")
+        ][-4:]
+        working = getattr(entry, "working_context", {}) or {}
+        memory_summary = "\n".join(
+            f"- [{m.get('entry_id', m.get('id', '?'))}] "
+            f"{str(m.get('content') or m.get('summary') or '')[:220]}"
+            for m in working.get("memory_context", [])[:2]
+        )
+        soul_state = next(
+            (str(s.output_data.get("soul_context", ""))[:700]
+             for s in reversed(entry.steps)
+             if s.panel_id == "soul" and isinstance(s.output_data, dict)),
+            ""
+        )
         prompt = (
-            "You are the routing router for 'The Library' agent. Decide which panel should "
-            "handle the user's goal next. Pick EXACTLY one panel id from the Available Panels below.\n\n"
+            "You are The Library's router. This is a new, stateless model request. "
+            "Use the current goal and compact state below; do not assume prior chat history. "
+            "Pick one available panel or declare completion.\n\n"
             f"Available Panels:\n{panel_descriptions}\n\n"
-            f"Goal: \"{entry.user_prompt}\"\n"
-            f"Steps so far: {('; '.join(steps_summary)) or 'none'}\n\n"
-            "Choose the panel whose description and capabilities best match the goal. "
-            "Respond ONLY with JSON in this exact shape: "
+            f"Goal: {entry.user_prompt}\n"
+            f"Soul/location state:\n{soul_state or '(not initialized)'}\n"
+            f"Relevant memory:\n{memory_summary or '(none)'}\n"
+            f"Recent steps: {('; '.join(recent_steps)) or 'none'}\n\n"
+            "Respond ONLY as JSON in this shape: "
             "{\"reflection\": \"...\", \"is_complete\": false, \"next_panel\": \"panel_id\", "
-            "\"action\": \"action_name\", \"input_payload\": {}}\n"
+            "\"action\": \"action_name\", \"input_payload\": {}}. "
+            "When complete, set is_complete=true and provide synthesis."
         )
         body = {
             "model": self.model_name,
@@ -385,6 +463,11 @@ class DynamicRouter:
             m = re.search(r'\{.*\}', content, re.DOTALL)
             if m:
                 decision = json.loads(m.group(0))
+                if decision.get("is_complete"):
+                    decision.setdefault("synthesis", "")
+                    decision.setdefault("input_payload", {})
+                    decision["confidence"] = "llm"
+                    return decision
                 np_id = decision.get("next_panel")
                 # Accept only a real, non-router panel target.
                 if np_id and self.registry.has_panel(np_id) and np_id != "AutonomousRouter":
@@ -724,26 +807,36 @@ class DynamicRouter:
                 opt_step = next((s for s in reversed(entry.steps) if s.panel_id == "prompt_optimizer"), None)
                 if opt_step and isinstance(opt_step.output_data, dict):
                     q = opt_step.output_data.get("optimized_query")
-            return {"query": q or entry.user_prompt}
+            return {
+                "query": q or entry.user_prompt,
+                "document_context": payload.get("document_context", []),
+                "memory_context": payload.get("memory_context", []),
+                "soul_context": payload.get("soul_context", ""),
+                "panel_instruction": payload.get("panel_instruction", ""),
+            }
         elif panel_id == "code_runner":
             code = payload.get("code") or payload.get("script") or ""
             if not code:
                 code_match = re.search(r'```(?:python)?\s*(.*?)\s*```', entry.user_prompt, re.DOTALL)
                 code = code_match.group(1) if code_match else entry.user_prompt
-            return {"code": code}
+            return {"code": code, "panel_instruction": payload.get("panel_instruction", ""),
+                    "soul_context": payload.get("soul_context", "")}
         elif panel_id == "file_manager":
             return {
                 "action": payload.get("action", "read"),
                 "path": payload.get("path", ""),
                 "content": payload.get("content", ""),
                 "query": payload.get("query", ""),
+                "panel_instruction": payload.get("panel_instruction", ""),
+                "soul_context": payload.get("soul_context", ""),
             }
         elif panel_id == "web_reader":
             url = payload.get("url", "")
             if not url:
                 url_match = re.search(r'https?://[^\s]+', entry.user_prompt)
                 url = url_match.group(0) if url_match else ""
-            return {"url": url}
+            return {"url": url, "panel_instruction": payload.get("panel_instruction", ""),
+                    "soul_context": payload.get("soul_context", "")}
         elif panel_id == "self_modifier":
             out = dict(payload or {})
             out.setdefault("action", "list_source")
@@ -800,7 +893,11 @@ class DynamicRouter:
                 return f"Based on recalled Library memory for \"{query}\":\n" + "\n".join(notes)
         return f"Processed '{query}' in The Library (no external model or panel output was needed)."
 
-    def _synthesize(self, user_prompt: str, steps, recalled_context: Optional[List[Dict[str, Any]]] = None) -> Optional[str]:
+    def _synthesize(
+        self, user_prompt: str, steps,
+        recalled_context: Optional[List[Dict[str, Any]]] = None,
+        soul_context: str = ""
+    ) -> Optional[str]:
         """Compose a clean final answer from panel evidence and recalled memory using
         the synthesis model (role 'synthesis'). Returns None on failure so the
         caller keeps the raw answer."""
@@ -829,6 +926,7 @@ class DynamicRouter:
             "evidence below (and recalled library memory if provided). Do not mention panels, "
             "routers, tools, or that you are an AI assistant. Keep it concise. If the evidence "
             "is insufficient, say so plainly and suggest the best next step.\n\n"
+            f"Library Soul and current location:\n{soul_context[:900] or '(not loaded)'}\n\n"
             f"Request: {user_prompt}\n\nEvidence:\n{ev}\n\nFinal answer:"
         )
         body = {

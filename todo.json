@@ -1,5 +1,5 @@
 {
-  "current_phase": "Polished deliverable - all checks passing",
+  "current_phase": "Continuous stateless memory, Soul, and document RAG",
   "tasks": [
     {
       "id": 1,
@@ -110,6 +110,36 @@
       "id": 22,
       "description": "README updated: security model, env vars, eval usage, model endpoint status (llama.cpp 18435 live, Ollama 11434 down).",
       "status": "completed"
+    },
+    {
+      "id": 11,
+      "description": "Write the in-progress folio before reads and checkpoint routing, Soul, prompt, dispatch, and panel-result transitions.",
+      "status": "in_progress"
+    },
+    {
+      "id": 12,
+      "description": "Index project and Library data with provenance; support optional persistent roots and one-off document indexing.",
+      "status": "in_progress"
+    },
+    {
+      "id": 13,
+      "description": "Load the Library identity and self-editing guide dynamically through a Soul panel with compact state injection.",
+      "status": "in_progress"
+    },
+    {
+      "id": 14,
+      "description": "Use fresh stateless model calls per routing transition with compact target-specific prompts.",
+      "status": "in_progress"
+    },
+    {
+      "id": 15,
+      "description": "Keep open host access as the default and make project-only behavior opt-in.",
+      "status": "in_progress"
+    },
+    {
+      "id": 16,
+      "description": "Verify persistence, document roots, Soul state, stateless calls, and access defaults.",
+      "status": "in_progress"
     }
   ]
 }

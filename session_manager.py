@@ -2,6 +2,8 @@ import json
 import os
 import uuid
 import datetime
+import hashlib
+import re
 from typing import List, Dict, Any, Optional
 from memory import TheLibraryMemory, NeuralWeb
 
@@ -40,7 +42,7 @@ class Session:
         md.append("## Folio References\n")
         if self.entry_ids:
             for eid in self.entry_ids:
-                md.append(f"- 📄 [Folio: {eid}](file:///home/josh/library_project/library/entries/{eid}.md)")
+                md.append(f"- 📄 [Folio: {eid}](../library/entries/{eid}.md)")
         else:
             md.append("*No completed folios yet recorded in this session.*")
         md.append("\n## Conversation Transcript\n")
@@ -55,8 +57,14 @@ class SessionManager:
     def __init__(self, memory_web: TheLibraryMemory):
         self.memory = memory_web
         self.sessions: Dict[str, Session] = {} # ID -> Session
-        self.base_path = "/home/josh/library_project/sessions/"
+        self.base_path = os.path.join(os.path.dirname(os.path.abspath(memory_web.storage_dir)), "sessions")
         os.makedirs(self.base_path, exist_ok=True)
+
+    @staticmethod
+    def _safe_stem(name: str) -> str:
+        label = re.sub(r"[^A-Za-z0-9._-]+", "_", (name or "session")).strip("._-")[:64] or "session"
+        digest = hashlib.sha256((name or "session").encode("utf-8")).hexdigest()[:10]
+        return f"{label}_{digest}"
 
     def create_session(self, name: str) -> Session:
         new_session = Session(name, self.memory)
@@ -67,7 +75,7 @@ class SessionManager:
         session = self.sessions.get(session_id)
         if session:
             # 1. Save JSON safely via atomic write
-            json_filename = f"{session.name.replace(' ', '_')}.json"
+            json_filename = f"{self._safe_stem(session.name)}.json"
             json_path = os.path.join(self.base_path, json_filename)
             tmp_json_path = json_path + ".tmp"
             with open(tmp_json_path, 'w', encoding='utf-8') as f:
@@ -75,7 +83,7 @@ class SessionManager:
             os.replace(tmp_json_path, json_path)
 
             # 2. Save Human-Readable Markdown
-            md_filename = f"{session.name.replace(' ', '_')}.md"
+            md_filename = f"{self._safe_stem(session.name)}.md"
             md_path = os.path.join(self.base_path, md_filename)
             tmp_md_path = md_path + ".tmp"
             with open(tmp_md_path, 'w', encoding='utf-8') as f:
@@ -86,8 +94,9 @@ class SessionManager:
         return None
 
     def load_session(self, name: str) -> Optional[Session]:
-        filename = f"{name.replace(' ', '_')}.json"
-        path = os.path.join(self.base_path, filename)
+        safe_path = os.path.join(self.base_path, f"{self._safe_stem(name)}.json")
+        legacy_path = os.path.join(self.base_path, f"{name.replace(' ', '_')}.json")
+        path = safe_path if os.path.exists(safe_path) else legacy_path
         if os.path.exists(path):
             try:
                 with open(path, 'r', encoding='utf-8') as f:

@@ -24,21 +24,23 @@ HISTORY_DIR = os.path.join(PROJECT_DIR, ".history")
 
 
 def _guard_path(path: str, action: str) -> Optional[dict]:
-    """Restrict self-modification writes/reads to the project by default."""
-    if os.environ.get("LIBRARY_ALLOW_OUTSIDE_PROJECT") == "1":
+    """Open by default; setting LIBRARY_ALLOW_OUTSIDE_PROJECT=0 opts into project-only paths."""
+    if os.environ.get("LIBRARY_ALLOW_OUTSIDE_PROJECT", "1") != "0":
         return None
     root = os.path.realpath(PROJECT_DIR)
     target = os.path.realpath(path)
-    if target == root or target.startswith(root + os.sep):
-        return None
+    try:
+        if os.path.normcase(os.path.commonpath([root, target])) == os.path.normcase(root):
+            return None
+    except ValueError:
+        pass
     return {
         "status": "error",
         "error": (
-            f"Blocked by self-modification guard: {action} target {path!r} is outside "
-            f"{root}. Set LIBRARY_ALLOW_OUTSIDE_PROJECT=1 to permit."
+            f"Blocked by optional project-only self-modification mode: {action} target {path!r} "
+            f"is outside {root}. Set LIBRARY_ALLOW_OUTSIDE_PROJECT=1 to restore open behavior."
         ),
     }
-
 
 def build(registry, gateway, memory, panel_id):
     from panels import BasePanel

@@ -21,12 +21,12 @@ class ToolGateway:
     """
 
     USER_AGENT = "Mozilla/5.0 (TheLibrary-Agent/1.0)"
-    _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+    _BASE_DIR = os.path.abspath(os.environ.get("LIBRARY_HOME") or os.path.dirname(os.path.abspath(__file__)))
     AUDIT_LOG = os.path.join(_BASE_DIR, "library", "activity", "gateway_audit.jsonl")
 
     def __init__(self):
         # Open access: no path sandbox, wildcard permissions honored.
-        self.open_access = os.environ.get("LIBRARY_OPEN_ACCESS", "0") != "0"
+        self.open_access = os.environ.get("LIBRARY_OPEN_ACCESS", "1") != "0"
         # Internal registry of permissions
         # Key: panel_id, Value: list of allowed action slugs
         self._permissions = {

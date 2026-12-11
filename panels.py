@@ -82,7 +82,7 @@ class PromptOptimizerPanel(BasePanel):
     Prevents context bloat and agentic drift by creating clean, isolated prompts
     for each specialized panel.
     """
-    def __init__(self, registry: ModelRegistry, gateway: ToolGateway, memory: Optional[Any] = None):
+    def __init__(self, registry: ModelRegistry, gateway: ToolGateway, memory: Optional[Any] = None, document_rag=None):
         super().__init__(
             panel_id="prompt_optimizer",
             name="Prompt Optimizer Panel",
@@ -92,6 +92,7 @@ class PromptOptimizerPanel(BasePanel):
         self.registry = registry
         self.gateway = gateway
         self.memory = memory
+        self.document_rag = document_rag
         self.model_name = role_model("optimizer") or default_model()
 
     def execute(self, input_data: Dict[str, Any], context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -132,8 +133,59 @@ class PromptOptimizerPanel(BasePanel):
                 except Exception as e:
                     print(f" [PromptOptimizer] Memory recall notice: {e}")
 
-        # 2. Targeted Distillation and Hyper-Focused Payload Generation
-        optimized_query, payload = self._optimize_for_panel(raw_text, history, target_panel, injected_memory, model)
+        injected_documents = []
+        if inject_memory and self.document_rag:
+            try:
+                injected_documents = self.document_rag.search(raw_text, top_k=3)
+                injected_documents = [{
+                    **doc,
+                    "text": str(doc.get("text") or doc.get("content") or "")[:800],
+                    "content": str(doc.get("content") or doc.get("text") or "")[:800],
+                } for doc in injected_documents]
+            except Exception as exc:
+                print(f" [PromptOptimizer] Document retrieval notice: {exc}")
+
+        # Each optimization is its own single-turn model request when applicable.
+        optimized_query, payload = self._optimize_for_panel(
+            raw_text, history, target_panel, injected_memory, model,
+            injected_documents=injected_documents,
+            soul_context=input_data.get("soul_context", "")
+        )
+        if isinstance(payload, dict) and injected_documents:
+            payload["document_context"] = injected_documents
+            payload["memory_context"] = injected_memory
+            payload["soul_context"] = input_data.get("soul_context", "")
+        if target_panel != "search_panel" and target_panel not in ("self_modifier",):
+            compact_memory = "\n".join(
+                f"- [{m.get('entry_id')}] {str(m.get('text', ''))[:180]}"
+                for m in injected_memory[:3]
+            )
+            compact_docs = "\n".join(
+                f"- [{d.get('path')}] {str(d.get('text', ''))[:420]}"
+                for d in injected_documents[:3]
+            )
+            step_prompt = (
+                "You are preparing one stateless step for The Library. Use only the supplied state. "
+                "Write one concise, complete instruction for the target panel, including only context "
+                "it needs for this action. Preserve literal code, commands, URLs and paths exactly; "
+                "do not invent tool actions or add unrelated history.\n"
+                f"Target panel: {target_panel}\n"
+                f"Soul/location: {str(input_data.get('soul_context', ''))[:700]}\n"
+                f"Relevant memory:\n{compact_memory or '(none)'}\n"
+                f"Relevant documents:\n{compact_docs or '(none)'}\n"
+                f"User goal: {raw_text}\n"
+                f"Exact structured payload: {json.dumps(payload, ensure_ascii=False, default=str)[:1000]}"
+            )
+            try:
+                instruction = self.gateway.execute(
+                    "prompt_optimizer", "ai_completion",
+                    {"prompt": step_prompt, "model": model, "num_predict": 160, "think": False}
+                )
+                if isinstance(instruction, dict) and instruction.get("response"):
+                    payload["panel_instruction"] = instruction["response"].strip()[:1800]
+            except Exception as exc:
+                payload["panel_instruction"] = f"Use the structured action payload for {target_panel}; model refinement unavailable."
+
 
         mem_summary = f"{len(injected_memory)} relevant memory node(s) injected" if injected_memory else "no prior memory required"
         rationale = (
@@ -158,12 +210,13 @@ class PromptOptimizerPanel(BasePanel):
                 "optimized_payload": payload,
                 "target_panel": target_panel,
                 "injected_memory": injected_memory,
+                "injected_documents": injected_documents,
                 "rationale": rationale
             },
             "functioning": functioning
         }
 
-    def _optimize_for_panel(self, text: str, history: List[Any], target_panel: str, injected_memory: List[Dict[str, Any]], model: str = None) -> Tuple[str, Dict[str, Any]]:
+    def _optimize_for_panel(self, text: str, history: List[Any], target_panel: str, injected_memory: List[Dict[str, Any]], model: str = None, injected_documents: List[Dict[str, Any]] = None, soul_context: str = "") -> Tuple[str, Dict[str, Any]]:
         """Synthesizes the exact concise query and specialized payload for target_panel."""
         lower = text.lower()
 
@@ -211,18 +264,27 @@ class PromptOptimizerPanel(BasePanel):
         if target_panel in ("computer_use", "records", "memory", "librarian", "model_selector", "router", "self_modifier"):
             return text, {"prompt": text, "query": text}
 
-        # Search Panel / General target: use Ollama distillation with injected memory if available
+        # Search Panel / General target: use a fresh, compact Ollama request.
         mem_context = ""
         if injected_memory:
             mem_lines = [f"- [{m.get('entry_id')}]: {m.get('text')}" for m in injected_memory]
             mem_context = "\nRelevant Knowledge Memory:\n" + "\n".join(mem_lines) + "\n"
 
+        docs = injected_documents or []
+        doc_context = "\n".join(
+            f"- [{d.get('path')}] {str(d.get('text') or d.get('content') or '')[:500]}"
+            for d in docs[:3]
+        )
         prompt = (
-            f"You are the Prompt Optimizer Panel for 'The Library'.\n"
+            "You are The Library's Prompt Optimizer. This is a fresh, stateless step; "
+            "use only the compact state and evidence below.\n"
+            f"Current location: prompt_optimizer -> {target_panel}.\n"
+            f"Soul/state: {soul_context[:900]}\n"
             f"{mem_context}"
-            f"Extract ONLY the concise search query needed for {target_panel} from the user's inquiry.\n"
-            f"User inquiry: '{text}'\n"
-            f"Return ONLY the distilled query with zero commentary or quotes."
+            f"Relevant document evidence:\n{doc_context or '(none)'}\n\n"
+            f"User goal: {text}\n"
+            f"Return the shortest complete, target-specific instruction for {target_panel}. "
+            "Preserve explicit paths, code, commands, and constraints. Return only the instruction."
         )
         model = model or self.model_name
         try:
@@ -321,17 +383,29 @@ class SearchPanel(BasePanel):
         results = gateway_result.get("results") or []
         summary = gateway_result.get("summary") or ""
         evidence_lines = [f"- {r}" for r in results] if results else ([summary] if summary else [])
-        evidence_text = "\n".join(evidence_lines)
+        document_context = input_data.get("document_context") or []
+        memory_context = input_data.get("memory_context") or []
+        soul_context = input_data.get("soul_context") or ""
+        local_lines = [
+            f"- [Document: {d.get('path') or d.get('source')}#chunk-{d.get('chunk_index', 0)}] {str(d.get('text') or d.get('content') or '')[:700]}"
+            for d in document_context[:3]
+        ]
+        local_lines.extend(
+            f"- [Memory: {m.get('entry_id', '?')}] {str(m.get('text') or m.get('content') or '')[:350]}"
+            for m in memory_context[:3]
+        )
+        evidence_text = "\n".join(evidence_lines + local_lines)
 
         smart_answer = ""
         model = input_data.get("model") or self.model_name
-        if results and "no web results could be retrieved" not in summary.lower():
+        if (results and "no web results could be retrieved" not in summary.lower()) or local_lines:
             prompt = (
                 "You are the Smart Answer & Web Verification Engine for 'The Library'.\n"
                 f"Question: \"{query}\"\n\n"
-                f"Live Web Evidence:\n{evidence_text}\n\n"
-                "Using this live internet research, provide a concise, factual, confirmed answer. "
-                "Confirm the facts, eliminate conversational noise, and state key verified details directly."
+                f"Library Soul and Current Location:\n{soul_context[:700]}\n\n"
+                f"Live Web and Stored Evidence:\n{evidence_text}\n\n"
+                "Use live and stored evidence as appropriate. Distinguish current web findings from stored records, "
+                "cite paths or memory IDs, synthesize rather than dump excerpts, and state conflicts or gaps."
             )
             try:
                 ai_res = self.gateway.execute("search_panel", "ai_completion", {
@@ -361,6 +435,7 @@ class SearchPanel(BasePanel):
                 "result": smart_answer,
                 "raw": gateway_result,
                 "raw_evidence": results,
+                "local_evidence": document_context + memory_context,
                 "confirmed": bool(results and "no web results" not in smart_answer.lower()),
                 "source": gateway_result.get("source", "Web Gateway"),
                 "model_used": model
@@ -732,15 +807,16 @@ class PanelRegistry:
     Dynamic Registry of Panels for The Library.
     Panels can be registered, modified, hotloaded, and made on the fly from within the program.
     """
-    def __init__(self, registry: ModelRegistry, gateway: ToolGateway, memory: Any = None):
+    def __init__(self, registry: ModelRegistry, gateway: ToolGateway, memory: Any = None, document_rag=None):
         self.model_registry = registry
         self.gateway = gateway
         self.memory = memory
+        self.document_rag = document_rag
         self._panels: Dict[str, BasePanel] = {}
         self.routing_trace: List[Dict[str, Any]] = []
         
         # Register default core functional panels
-        self.register(PromptOptimizerPanel(self.model_registry, self.gateway, memory=self.memory))
+        self.register(PromptOptimizerPanel(self.model_registry, self.gateway, memory=self.memory, document_rag=self.document_rag))
         self.register(SearchPanel(self.model_registry, self.gateway))
         self.register(CodeRunnerPanel(self.model_registry, self.gateway))
         self.register(TerminalPanel(self.model_registry, self.gateway))
@@ -752,7 +828,9 @@ class PanelRegistry:
         if self.memory:
             self.register(LibrarianPanel(self.memory, self.gateway))
             self.register(RecordsPanel(self.memory, self.gateway))
-            self.register(MemoryPanel(self.memory, self.gateway))
+            self.register(MemoryPanel(self.memory, self.gateway, document_rag=self.document_rag))
+            from soul import SoulPanel
+            self.register(SoulPanel(os.path.dirname(os.path.abspath(__file__)), self.memory, document_rag=self.document_rag))
         self.register(RouterPanel(self, self.gateway))
 
         # Hot-load any custom live panels created on the fly in live_panels/
@@ -891,8 +969,8 @@ class RecordsPanel(BasePanel):
         self.gateway = gateway
 
     def execute(self, input_data: Dict[str, Any], context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        BASE = os.path.dirname(os.path.abspath(__file__))
-        ENTRIES = os.path.join(BASE, "library", "entries")
+        BASE = os.path.dirname(os.path.abspath(self.memory.storage_dir))
+        ENTRIES = os.path.join(self.memory.storage_dir, "entries")
         action = input_data.get("action", "list")
 
         if action == "list":
@@ -1033,85 +1111,113 @@ class RecordsPanel(BasePanel):
 
 
 class MemoryPanel(BasePanel):
-    """
-    Memory Panel:
-    The Library's living memory system. Hotloaded with every prompt in the run.
-    Creates a folio per run, synthesizes shorter outlines, groups into memories.
-    The Library is the real agent: it asks/receives each panel's output and tracks.
-    """
-    def __init__(self, memory, gateway: ToolGateway):
+    """Persistent episodic memory and source-aware document retrieval."""
+    def __init__(self, memory, gateway: ToolGateway, document_rag=None):
         super().__init__(
             panel_id="memory",
-            name="Memory Panel",
-            description="Working memory system hotloaded per prompt; synthesizes folios into organized memories.",
-            capabilities=["memory_hotload", "folio_create", "memory_recall", "memory_synthesize"]
+            name="Memory & Document Library",
+            description="Recalls and synthesizes episodic memory; searches and manages persistent document sources.",
+            capabilities=["memory_hotload", "folio_create", "memory_recall", "memory_synthesize",
+                          "document_search", "document_sources", "document_index", "ai_completion"]
         )
-        self.memory = memory
-        self.gateway = gateway
-        self._working: List[Dict[str, Any]] = []
+        self.memory, self.gateway, self.document_rag = memory, gateway, document_rag
+        self._working = []
 
-    def execute(self, input_data: Dict[str, Any], context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        action = input_data.get("action", "hotload")
-        if action == "hotload":
-            entry = {
-                "prompt": input_data.get("prompt") or input_data.get("query") or input_data.get("text") or "",
-                "panel_outputs": input_data.get("panel_outputs", []),
+    def _format_hits(self, memories, documents):
+        lines = []
+        for item in memories:
+            lines.append(f"- Memory {item.get('entry_id') or item.get('id', '?')}: {str(item.get('content') or item.get('summary') or '')[:260]}")
+        for item in documents:
+            lines.append(f"- {item.get('path') or item.get('source')} (chunk {item.get('chunk_index', 0)}): {str(item.get('text') or item.get('content') or '')[:500]}")
+        return "\n".join(lines) or "No matching memories or documents."
+
+    def _answer(self, query, memories, documents):
+        evidence = []
+        for item in memories:
+            body = item.get("content") or item.get("summary") or item.get("title") or ""
+            if body:
+                evidence.append(f"Memory [{item.get('entry_id') or item.get('id', '?')}]: {str(body)[:700]}")
+        for item in documents:
+            evidence.append(
+                f"Document [{item.get('path') or item.get('source')}#chunk-{item.get('chunk_index', 0)}]: "
+                f"{str(item.get('text') or item.get('content') or '')[:900]}"
+            )
+        if not evidence:
+            return "I could not find relevant material in the indexed memories or documents."
+        prompt = (
+            "Answer the question using only the evidence below. Synthesize the records into a direct answer; "
+            "do not dump raw records. Separate explicit facts from inference, preserve conflicts and uncertainty, "
+            "and cite folio IDs or document paths. State what is missing when evidence is insufficient.\n\n"
+            f"Question: {query}\n\nEvidence:\n" + "\n\n".join(evidence)
+        )
+        try:
+            result = self.gateway.execute("memory", "ai_completion", {"prompt": prompt, "num_predict": 450})
+            if isinstance(result, dict) and result.get("response"):
+                return result["response"].strip()
+        except Exception:
+            pass
+        return "\n".join(evidence)
+
+    def execute(self, input_data, context=None):
+        data = input_data or {}
+        action = data.get("action", "recall")
+        query = str(data.get("query") or data.get("prompt") or data.get("text") or "")
+        if action in ("hotload", "checkpoint"):
+            record = {
+                "entry_id": (context or {}).get("entry_id"),
+                "prompt": query,
+                "panel_outputs": data.get("panel_outputs", []),
                 "timestamp": datetime.datetime.now().isoformat(),
             }
-            self._working.append(entry)
-            # persist folio if memory supports
-            try:
-                if hasattr(self.memory, "add_folio"):
-                    self.memory.add_folio(entry)
-            except Exception:
-                pass
-            functioning = f"Memory Panel hotloaded prompt; working memory now has {len(self._working)} entries."
-            return {"origin": "memory", "status": "success", "data": {"working_count": len(self._working), "entry": entry}, "functioning": functioning}
-        if action == "recall":
-            q = input_data.get("query") or input_data.get("prompt") or input_data.get("input") or ""
-            try:
-                res = self.memory.recall(q) if hasattr(self.memory, "recall") else []
-            except Exception as e:
-                res = []
-                err = str(e)
-            else:
-                err = None
-            summary = "\n".join(
-                f"- [{r.get('entry_id', r.get('id', '?'))}] {str(r.get('summary') or r.get('content') or '')[:160]}"
-                for r in res
-            ) or "No matching memories recalled."
-            return {"origin": "memory", "status": "success", "data": {"results": res, "result": summary, "error": err}, "functioning": f"Memory Panel recalled {len(res)} node(s) for '{q}'."}
-        if action == "synthesize":
-            try:
-                res = {}
-                if hasattr(self.memory, "manage"):
-                    res["manage"] = self.memory.manage()
-                outdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "library", "knowledge")
-                os.makedirs(outdir, exist_ok=True)
-                outline = {"working_entries": len(self._working), "entries": self._working[-5:]}
-                with open(os.path.join(outdir, "working_outline.json"), "w") as f:
-                    json.dump(outline, f, indent=2, default=str)
-                res["outline_written"] = True
-                res["result"] = f"Memory synthesized: {len(self._working)} working entries tracked, outline updated."
-            except Exception as e:
-                res = {"error": str(e)}
-            return {"origin": "memory", "status": "success", "data": res, "functioning": "Memory Panel synthesized memories (L2 outline + manage)."}
-        if action == "status":
-            try:
-                if hasattr(self.memory, "get_time_aware_stats"):
-                    res = self.memory.get_time_aware_stats()
-                elif hasattr(self.memory, "get_memory_status"):
-                    res = self.memory.get_memory_status()
-                else:
-                    res = {}
-                res["working"] = len(self._working)
-                res["result"] = (
-                    f"Nodes: {res.get('total_nodes', 0)} (Episodic: {res.get('episodic_folios', 0)}, "
-                    f"Knowledge: {res.get('master_knowledge_nodes', 0)}) | "
-                    f"Hebbian edges: {res.get('reinforced_hebbian_edges', 0)} | "
-                    f"Working entries: {len(self._working)}"
-                )
-            except Exception as e:
-                res = {"error": str(e), "working": len(self._working)}
-            return {"origin": "memory", "status": "success", "data": res, "functioning": "Memory Panel status."}
-        return {"origin": "memory", "status": "error", "data": {"error": "unknown action"}, "functioning": "Memory Panel unknown action."}
+            self._working.append(record)
+            return {"origin": "memory", "status": "success",
+                    "data": {"working_count": len(self._working), "entry": record},
+                    "functioning": "Captured the current memory checkpoint."}
+        if action in ("recall", "answer"):
+            memories = self.memory.recall(query, depth=1, top_k=5) if self.memory and query else []
+            documents = self.document_rag.search(query, top_k=5) if self.document_rag and query else []
+            answer = self._answer(query, memories, documents) if action == "answer" else ""
+            return {"origin": "memory", "status": "success",
+                    "data": {"query": query, "results": memories, "documents": documents,
+                             "answer": answer, "result": answer or self._format_hits(memories, documents)},
+                    "functioning": f"Retrieved {len(memories)} memory records and {len(documents)} document passages."}
+        if action == "search_documents":
+            hits = self.document_rag.search(query, top_k=int(data.get("top_k", 8))) if self.document_rag else []
+            return {"origin": "memory", "status": "success",
+                    "data": {"query": query, "results": hits, "result": self._format_hits([], hits)},
+                    "functioning": f"Document RAG found {len(hits)} passages."}
+        if action == "add_source":
+            if not self.document_rag:
+                return self._source_result({"status": "error", "error": "Document RAG is unavailable."})
+            result = self.document_rag.add_root(data.get("path", ""))
+            if result.get("status") == "success":
+                result.update(self.document_rag.refresh([result["root"]]))
+            return self._source_result(result)
+        if action == "remove_source":
+            result = self.document_rag.remove_root(data.get("path", "")) if self.document_rag else None
+            return self._source_result(result)
+        if action == "index_path":
+            result = self.document_rag.index_path(data.get("path", ""), add_root=bool(data.get("add_root", False))) if self.document_rag else None
+            return self._source_result(result)
+        if action == "sources":
+            roots = self.document_rag.list_roots() if self.document_rag else []
+            return {"origin": "memory", "status": "success", "data": {"sources": roots, "result": roots},
+                    "functioning": f"Listed {len(roots)} persistent document roots."}
+        if action == "refresh":
+            result = self.document_rag.refresh() if self.document_rag else {}
+            return {"origin": "memory", "status": "success", "data": result, "functioning": "Refreshed document sources."}
+        if action in ("status", "synthesize"):
+            result = self.memory.get_time_aware_stats() if self.memory and hasattr(self.memory, "get_time_aware_stats") else {}
+            result["working"] = len(self._working)
+            if self.document_rag:
+                result["document_index"] = self.document_rag.status()
+            return {"origin": "memory", "status": "success", "data": result,
+                    "functioning": "Reported memory and document-index state."}
+        return {"origin": "memory", "status": "error", "data": {"error": f"unknown action: {action}"},
+                "functioning": "Unknown Memory Panel action."}
+
+    def _source_result(self, result):
+        if result is None:
+            result = {"status": "error", "error": "Document RAG is unavailable."}
+        return {"origin": "memory", "status": result.get("status", "success"), "data": result,
+                "functioning": "Document source operation completed."}

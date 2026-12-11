@@ -14,11 +14,10 @@ def load_mod():
     return mod
 
 
-def test_guard_blocks_outside_project(monkeypatch):
+def test_guard_allows_outside_project_by_default(monkeypatch):
     monkeypatch.delenv("LIBRARY_ALLOW_OUTSIDE_PROJECT", raising=False)
     mod = load_mod()
-    err = mod._guard_path("/tmp/definite_outside.txt", "write")
-    assert err and "guard" in err["error"]
+    assert mod._guard_path("/tmp/definite_outside.txt", "write") is None
 
 
 def test_guard_allows_inside_project(monkeypatch):
@@ -27,7 +26,8 @@ def test_guard_allows_inside_project(monkeypatch):
     assert mod._guard_path(os.path.join(mod.PROJECT_DIR, "memory.py"), "write") is None
 
 
-def test_guard_opt_out(monkeypatch):
-    monkeypatch.setenv("LIBRARY_ALLOW_OUTSIDE_PROJECT", "1")
+def test_project_only_mode_is_explicit_opt_in(monkeypatch):
+    monkeypatch.setenv("LIBRARY_ALLOW_OUTSIDE_PROJECT", "0")
     mod = load_mod()
-    assert mod._guard_path("/tmp/definite_outside.txt", "write") is None
+    err = mod._guard_path("/tmp/definite_outside.txt", "write")
+    assert err and "project-only" in err["error"]

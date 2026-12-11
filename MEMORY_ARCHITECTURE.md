@@ -1,61 +1,51 @@
-# The Library — Memory Architecture (v2)
+# The Library — Memory Architecture
 
-## Vision
-The Library IS the agent. Panels are hyper-specialized stateless workers; the Library owns
-identity, memory, routing, and learning. Memory is not a cache — it is the living substrate.
+## Design intent
 
-## Design goals
-1. Every prompt/run becomes an immutable episodic folio (ground-truth preserved).
-2. Working memory is hotloaded for every prompt in a run.
-3. The Librarian groups folios into memories (synthesized shorter outlines + pointers to raw).
-4. Panels never see memory/system context — only distilled prompts from Prompt Optimizer.
-5. Recycle through routing until the memory page is complete (multi-turn, multi-project).
-6. Tiered, decay-aware, Hebbian, decision-theoretic, meta-adaptable.
+The Library is an open, self-modifying agent environment. Its identity, source, episodic records, compiled knowledge, and searchable documents form one working infrastructure. The P920 is the current host, not a permanent boundary on what the Library can become.
 
-## Tiered memory (MEMTIER-inspired)
-- **L0 Working (hot)**: in-process list for current run; injected into every prompt synthesis.
-- **L1 Episodic (warm)**: one folio per run/prompt, immutable, with LibraryStep records and
-  panel outputs. Stored as Markdown+JSON. Hebbian graph node.
-- **L2 Semantic/Knowledge (cool)**: consolidated master knowledge folios produced by Librarian
-  from clustered L1 folios. Shorter outlines with pointers to raw L1 folios.
-- **L3 Archived (cold)**: pruned low-activation nodes retained for forensic recall.
+Project and Library data are persistent base knowledge. Other locations can be indexed for one request or added and removed as watched roots. The Library can inspect and change its own code and configuration through its panels. Open host access is the default; project-only gateway and self-modifier behavior is an explicit deployment choice.
 
-## Core mechanisms (combined from latest research)
-- **Ground-truth preservation (MemMachine)**: raw folios are never mutated; synthesis only
-  adds outline nodes with pointers back to L1 folios.
-- **Hebbian graph (existing)**: edges reinforce on co-activation; decay by recency half-life;
-  activation score = recency_decay * access_freq * edge_weight.
-- **Layered reflective memory (Camyla)**: retain/compress knowledge at multiple granularities
-  (raw → folio → outline → knowledge article → LoRA example).
-- **Decision-theoretic eviction (Beyond Heuristics)**: eviction/consolidation decisions
-  maximize expected future utility under token budget, not just LRU/recency.
-- **Stratified layers (AnalogSAGE)**: separate working/episodic/semantic/procedural stores
-  with distinct read/write policies.
-- **Modular design space (MemEvolve/EvolveLab)**: encode/store/retrieve/manage as swappable
-  modules so the architecture itself can meta-adapt later (evolution deferred).
-- **Meta-evolution (MemEvolve)**: joint evolution of experiential knowledge AND memory
-  architecture — reserved for the evolution phase.
+## Memory layers
 
-## Folio lifecycle
-1. Prompt arrives → Memory Panel hotloads into L0 (working).
-2. Router routes to panels; each panel executes with distilled prompt (Prompt Optimizer).
-3. Panel outputs return to Library → recorded as LibrarySteps in the folio.
-4. Folio finalized (L1) with synthesized short outline + pointers to raw panel outputs.
-5. Librarian (background/on-demand) clusters L1 folios → L2 knowledge articles + Hebbian edges.
-6. High-quality folios → LoRA dataset (L3 procedural memory).
+- **Working state:** current folio, last step, current panel, next need, and retrieved context. Soul reloads the versioned identity and self-editing guide each transition and writes a current snapshot plus a per-folio journal.
+- **Episodic records:** every request is stored as an atomic JSON sidecar and readable Markdown folio. The folio is created before retrieval and updated after router decisions, prompt preparation, dispatches, panel results, and completion.
+- **Associative memory:** the time-aware graph links episodic records and compiled nodes. Recall ranks evidence and follows weighted associations while preserving folio IDs.
+- **Compiled knowledge:** the Librarian periodically synthesizes linked folios into reusable articles. It asks the configured model to distinguish records, inference, disagreement, and open questions; source folio references remain attached. A deterministic, source-rich article remains as a fallback.
+- **Document retrieval:** an incremental SQLite index stores source paths, chunk ordinals, titles, and text. FTS5 is used when available, with a lexical fallback. Search results keep source provenance.
 
-## Memory page completion
-A "memory page" is considered complete when its folio has: prompt, panel outputs, synthesized
-outline, topic tags, and (if applicable) consolidated knowledge pointer. The Library recycles
-the run through routing until all required fields are populated — not a single input but a
-conversation/project.
+## Stateless model steps
 
-## Module interfaces (swappable)
-- encode(folio) -> node
-- store(node, tier)
-- retrieve(query, tier, top_k) -> nodes
-- manage(policy) -> eviction/consolidation decisions
+Every model operation is a new session boundary and a fresh, single-turn request: one request message is constructed, no prior model transcript or session identifier is reused, and only the response plus saved state survives. Router reflection, prompt optimization, panel-level synthesis, final synthesis, and background knowledge compilation are separate calls. The application may retain a user's conversation history, but a model step never continues that history as an open model conversation.
 
-## Status
-Implemented: L0/L1 + Librarian consolidation + Hebbian graph + panels.
-Next: decision-theoretic manage module, L2 outline synthesis in Memory Panel, L3 archive.
+Before each model step, The Library writes its current working state and reloads Soul for that room, then reads the state needed for the next action. The request gets a compact identity, current location, next need, a short summary of recent results, and only the best-matching memory and document evidence. The router limits recent step context; the optimizer builds a target-specific handoff from a few ranked passages. Background compilation carries forward a compact prior article plus a bounded batch of recent records. It does not attach the complete folio, full repository, or full guide to each model call. If the local model is unavailable, deterministic routing and panel fallbacks keep the Library usable.
+
+## Request lifecycle and ordering
+
+1. Open the folio and atomically save its Markdown and JSON snapshot.
+2. Read relevant episodic graph records and document chunks.
+3. Ask the router to select the next panel with a fresh single-turn model request, then write the routing decision.
+4. Reload Soul at the next location, write its state, then retrieve relevant graph and document context for that transition.
+5. Save the optimized prompt and panel dispatch before invoking the panel.
+6. Save the panel result before the next router call reads memory.
+7. Finalize the folio, update the user conversation session, and queue background source refresh and knowledge compilation.
+
+The checkpoint callback follows **write, then read**: persist the in-progress folio, retrieve graph and document context for the next operation, then save the updated working-context snapshot. Soul runs before prompt optimization and again before the target panel when these are separate transitions.
+
+## Source management
+
+The project and Library data are base document sources. The Memory panel supports persistent roots (sources, add_source, remove_source), one-off file or directory indexing (index_path), source-aware search (search_documents), and evidence synthesis (answer).
+
+Extra roots are saved in library/document_sources.json. Removing a source deletes indexed rows only when no remaining root covers them. A file can be indexed once without adding its parent as a persistent root. Additional roots can also be configured with LIBRARY_DOCUMENT_ROOTS.
+
+The index is a retrieval layer, not the authoritative record. Original files remain the evidence; folios and compiled knowledge articles preserve references. Unsupported, oversized, binary, or unreadable files may not yield searchable text.
+
+## Open access and host boundary
+
+Open gateway and self-modification behavior are enabled by default. The Library operates with the permissions of its host process and can use filesystem, shell, code, and other registered capabilities. Setting LIBRARY_OPEN_ACCESS=0 or LIBRARY_ALLOW_OUTSIDE_PROJECT=0 opts into project-only behavior; neither setting is the default.
+
+## Recovery and evolution
+
+Markdown folios and JSON snapshots provide human-readable and resumable records. Graph state and the SQLite index can be rebuilt from source files. Soul text and the self-editing guide are ordinary versioned files loaded at runtime, so edits apply on the next transition. Backups, compile checks, module reloads, and Git snapshots remain available through the self-modifier machinery.
+
+Update this document, LIBRARIAN_SOUL.md, LIBRARIAN_SELF_GUIDE.md, tests, and source-management documentation together when behavior changes.
