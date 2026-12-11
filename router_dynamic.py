@@ -96,7 +96,7 @@ class DynamicRouter:
         At each bounce, the router reflects on the trajectory and decides the next step.
         """
         user_prompt = entry.user_prompt
-        latest_context = {}
+        latest_context = dict(entry.working_context or {})
 
         def persist(event):
             nonlocal latest_context
@@ -170,7 +170,10 @@ class DynamicRouter:
             is_complete = decision.get("is_complete", False)
             next_panel_id = decision.get("next_panel")
             action = decision.get("action", "execute")
-            input_payload = decision.get("input_payload") or {}
+            payload = decision.get("input_payload")
+            input_payload = dict(payload) if isinstance(payload, dict) else {}
+            if next_panel_id == "memory" and action in ("answer", "recall", "search_documents"):
+                input_payload.setdefault("action", action)
             synthesis = decision.get("synthesis", "")
 
             # Record routing decision into registry trace for visibility
@@ -288,7 +291,7 @@ class DynamicRouter:
                 # Ensure appropriate payload structure
                 prepared_input = self._prepare_panel_input(panel.id, input_payload, entry, history)
                 if isinstance(prepared_input, dict) and soul_context:
-                    prepared_input.setdefault("soul_context", soul_context.get("soul_context", ""))
+                    prepared_input["soul_context"] = soul_context.get("soul_context", "")
                 entry.add_step(
                     panel_id="AutonomousRouter", action="panel_dispatch",
                     input_data={"panel": panel.id, "action": action, "prepared_input": prepared_input},
@@ -346,7 +349,7 @@ class DynamicRouter:
         if self._needs_synthesis(entry, final_answer):
             synthesis_soul = update_soul("final_synthesis", user_prompt)
             composed = self._synthesize(
-                user_prompt, entry.steps, entry.recalled_context,
+                user_prompt, entry.steps, latest_context.get("memory_context", entry.recalled_context),
                 soul_context=synthesis_soul.get("soul_context", "")
             )
             if composed:
@@ -378,17 +381,6 @@ class DynamicRouter:
         Uses the local LLM to inspect the active entry and output a structured decision.
         Includes a deterministic fallback if Ollama is unresponsive or busy.
         """
-        # Summarize executed steps for context window efficiency
-        steps_summary = []
-        for s in entry.steps:
-            if s.panel_id != "AutonomousRouter":
-                steps_summary.append({
-                    "step": s.step_index,
-                    "panel": s.panel_id,
-                    "action": s.action,
-                    "output_summary": str(s.output_data)[:200]
-                })
-
         # Each router transition is a fresh single-turn LLM request. Deterministic
         # routing is the offline fallback and never resumes a model conversation.
         llm_decision = self._llm_reflection(entry, available_panels, history)
@@ -857,7 +849,7 @@ class DynamicRouter:
         if last and last.panel_id in ("search_panel", "web_reader", "librarian", "memory", "prompt_optimizer"):
             return True
         if last and last.panel_id == "AutonomousRouter":
-            prev_workers = [s for s in entry.steps if s.panel_id != "AutonomousRouter"]
+            prev_workers = [s for s in entry.steps if s.panel_id not in ("AutonomousRouter", "soul")]
             if prev_workers and prev_workers[-1].panel_id in ("search_panel", "web_reader", "librarian", "memory", "prompt_optimizer"):
                 return True
         return False
@@ -908,18 +900,16 @@ class DynamicRouter:
                 txt = " ".join(str(n.get("summary") or n.get("content") or "").split())[:300]
                 if txt:
                     evidence.append(f"[recalled_memory:{eid}] {txt}")
-        for s in steps:
-            if s.panel_id == "AutonomousRouter":
+        # Keep the latest worker evidence even after many routing transitions.
+        for step in reversed(steps):
+            if step.panel_id in ("AutonomousRouter", "soul", "prompt_optimizer"):
                 continue
-            if isinstance(s.output_data, dict):
-                val = (s.output_data.get("result") or s.output_data.get("summary")
-                       or s.output_data.get("optimized_query") or s.output_data)
-                evidence.append(f"[{s.panel_id}] {json.dumps(val, ensure_ascii=False)[:500]}")
-            else:
-                evidence.append(f"[{s.panel_id}] {str(s.output_data)[:500]}")
-        ev = "\n".join(evidence)
-        if len(ev) > 2500:
-            ev = ev[:2500]
+            value = self._format_step_output(step)
+            if value:
+                evidence.append(f"[{step.panel_id}] {value[:500]}")
+            if sum(map(len, evidence)) >= 2500:
+                break
+        ev = "\n".join(evidence)[:2500]
         user = (
             "You are The Library, a personal knowledge and tools agent. Write a direct, "
             "clear, helpful final answer to the user's request using ONLY the gathered "
@@ -958,7 +948,7 @@ class DynamicRouter:
     def _extract_latest_result(self, entry: LibraryEntry) -> str:
         # Prefer actual worker panel outputs over optimizer/router steps
         for s in reversed(entry.steps):
-            if s.panel_id in ("AutonomousRouter", "prompt_optimizer"):
+            if s.panel_id in ("AutonomousRouter", "prompt_optimizer", "soul"):
                 continue
             formatted = self._format_step_output(s)
             if formatted:

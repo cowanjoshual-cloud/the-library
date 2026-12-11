@@ -16,6 +16,7 @@ Architecture:
 from __future__ import annotations
 
 import os
+import uuid
 import json
 import math
 import re
@@ -680,6 +681,9 @@ class TheLibraryMemory:
             print(f" [Memory] Warning indexing {path}: {e}")
             return
 
+        if not is_knowledge and "| **Status** | `IN PROGRESS` |" in text.splitlines()[:10]:
+            return  # Keep interrupted folios on disk for recovery only.
+
         node_id = len(self.nodes)
         mtime = datetime.datetime.fromtimestamp(os.path.getmtime(path))
 
@@ -737,7 +741,7 @@ class TheLibraryMemory:
         ts = now.strftime("%Y%m%d_%H%M%S")
         slug_words = re.sub(r"[^a-zA-Z0-9\s]", "", user_prompt.lower()).split()[:4]
         slug = "_".join(slug_words) if slug_words else "entry"
-        entry_id = f"entry_{ts}_{slug}"
+        entry_id = f"entry_{ts}_{slug[:80]}_{uuid.uuid4().hex[:16]}"
         entry = LibraryEntry(
             entry_id=entry_id,
             user_prompt=user_prompt,
@@ -761,8 +765,7 @@ class TheLibraryMemory:
         if existing_idx is not None and existing_idx < len(self.nodes):
             nd = self.nodes[existing_idx]
             nd["content"] = f"{entry.title}: {entry.user_prompt} -> {entry.synthesis or ''}"[:500]
-            nd["last_accessed_at"] = now
-            nd["access_count"] = nd.get("access_count", 1) + 1
+            # Checkpoint writes are not retrievals.
             nd["full_path"] = path
             nd["tags"] = entry.tags
             nd["quality_score"] = entry.quality_score
@@ -873,6 +876,7 @@ class TheLibraryMemory:
         min_score: float = 0.01,
         reinforce: bool = True,
         dedupe: bool = True,
+        exclude_entry_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
         Time-Aware Semantic Neural Recall.
@@ -911,6 +915,8 @@ class TheLibraryMemory:
 
         for nd in self.nodes:
             doc_id = nd.get("entry_id", f"raw_{nd['id']}")
+            if exclude_entry_id is not None and doc_id == exclude_entry_id:
+                continue
             created_dt = _parse_dt(nd["created_at"])
             elapsed_h = _hours_ago(created_dt)
 
@@ -979,6 +985,8 @@ class TheLibraryMemory:
 
         results: List[Dict[str, Any]] = []
         visited: Set[int] = set()
+        if exclude_entry_id in self._id_to_node_idx:
+            visited.add(self._id_to_node_idx[exclude_entry_id])
         queue = list(seeds)
         current_depth = depth
 
@@ -998,15 +1006,14 @@ class TheLibraryMemory:
             queue = next_queue
             current_depth -= 1
 
-        # Hebbian reinforcement on live nodes (not copies)
-        if reinforce:
+        # Reinforce only evidence actually returned to the caller.
+        limit = top_k + depth
+        results = self._deduplicate(results, limit) if dedupe else results[:limit]
+        if reinforce and results:
             live_nodes = [self.nodes[r["id"]] for r in results if r["id"] < len(self.nodes)]
             self._hebbian_reinforcement(live_nodes, now)
             self.save_graph_state()
 
-        results = results[: top_k + depth]
-        if dedupe:
-            results = self._deduplicate(results, top_k + depth)
         return results
 
     # -- Hebbian learning -----------------------------------------------------
@@ -1140,12 +1147,14 @@ class TheLibraryMemory:
         if save:
             self.save_graph_state()
 
-    def recall_for_injection(self, query: str, top_k: int = 2, max_snippet_len: int = 180) -> List[Dict[str, Any]]:
+    def recall_for_injection(self, query: str, top_k: int = 2, max_snippet_len: int = 180,
+                             exclude_entry_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """
         Retrieves compact, high-signal memory snippets specifically formatted
         for injection into the Prompt Optimizer without overwhelming context.
         """
-        recalled = self.recall(query=query, top_k=top_k)
+        recalled = self.recall(query=query, top_k=top_k, depth=0, reinforce=False,
+                               exclude_entry_id=exclude_entry_id)
         snippets = []
         for node in recalled:
             entry_id = node.get("entry_id") or node.get("id", "unknown")
@@ -1156,7 +1165,7 @@ class TheLibraryMemory:
             snippets.append({
                 "entry_id": entry_id,
                 "text": clean_text,
-                "relevance": round(float(node.get("score", node.get("activation", 1.0))), 2)
+                "relevance": round(float(node.get("recall_score", 0.0)), 2)
             })
         return snippets
 

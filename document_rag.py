@@ -304,7 +304,12 @@ class DocumentRAG:
             db.execute("DELETE FROM chunks WHERE path=?", (path,))
             db.execute("DELETE FROM documents WHERE path=?", (path,))
 
-    def search(self, query: str, top_k=8):
+    def search(self, query: str, top_k=8, exclude_entry_id=None):
+        # Background refresh may already have indexed this unfinished request.
+        excluded = tuple(
+            os.path.realpath(os.path.join(self.storage_dir, "entries", f"{exclude_entry_id}.{ext}"))
+            if exclude_entry_id else "" for ext in ("md", "json")
+        )
         tokens = list(dict.fromkeys(re.findall(r"[\w]{2,}", (query or "").lower())))[:24]
         if not tokens:
             return []
@@ -331,8 +336,8 @@ class DocumentRAG:
                 try:
                     rows = db.execute("""SELECT c.path,c.ordinal,c.title,c.body,bm25(chunks_fts,4.0,1.0) AS rank
                         FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid
-                        WHERE chunks_fts MATCH ? ORDER BY rank LIMIT ?""",
-                        (match, max(50, min(500, int(top_k) * 10)))).fetchall()
+                        WHERE chunks_fts MATCH ? AND c.path NOT IN (?, ?) ORDER BY rank LIMIT ?""",
+                        (match, *excluded, max(50, min(500, int(top_k) * 10)))).fetchall()
                     rows = [
                         r for r in rows
                         if len(set(tokens) & set(re.findall(r"[\w]{2,}", (r["title"] + " " + r["body"]).lower()))) >= minimum_matches
@@ -344,8 +349,8 @@ class DocumentRAG:
                     pass
             clauses = " OR ".join("lower(body) LIKE ?" for _ in tokens)
             candidates = {}
-            for row in db.execute(f"SELECT path,ordinal,title,body FROM chunks WHERE {clauses}",
-                                  [f"%{t}%" for t in tokens]):
+            for row in db.execute(f"SELECT path,ordinal,title,body FROM chunks WHERE path NOT IN (?, ?) AND ({clauses})",
+                                  (*excluded, *(f"%{t}%" for t in tokens))):
                 body = row["body"].lower()
                 score = sum(body.count(t) * (1.0 + len(t) / 12.0) for t in tokens)
                 candidates[(row["path"], row["ordinal"])] = (score, row["title"], row["body"])

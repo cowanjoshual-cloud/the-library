@@ -103,11 +103,16 @@ class PromptOptimizerPanel(BasePanel):
         inject_memory = input_data.get("inject_memory", True)
 
         # 1. Retrieve and Inject Focused Memory from the Living Library
+        active_id = (context or {}).get("entry_id")
         injected_memory = []
         if inject_memory:
             # Check if entry recalled_context was already passed
             prior_recalled = input_data.get("recalled_context", [])
             for n in prior_recalled:
+                if active_id and n.get("entry_id") == active_id:
+                    continue
+                if len(injected_memory) >= 3:
+                    break
                 eid = n.get("entry_id") or n.get("id", "node")
                 txt = n.get("content") or n.get("summary") or n.get("prompt") or ""
                 clean_text = " ".join(str(txt).split())[:180]
@@ -118,7 +123,7 @@ class PromptOptimizerPanel(BasePanel):
             if len(injected_memory) < 2 and self.memory:
                 try:
                     if hasattr(self.memory, "recall_for_injection"):
-                        recalled = self.memory.recall_for_injection(raw_text, top_k=2)
+                        recalled = self.memory.recall_for_injection(raw_text, top_k=2, exclude_entry_id=active_id)
                         for r in recalled:
                             if not any(m["entry_id"] == r["entry_id"] for m in injected_memory):
                                 injected_memory.append(r)
@@ -136,7 +141,7 @@ class PromptOptimizerPanel(BasePanel):
         injected_documents = []
         if inject_memory and self.document_rag:
             try:
-                injected_documents = self.document_rag.search(raw_text, top_k=3)
+                injected_documents = self.document_rag.search(raw_text, top_k=3, exclude_entry_id=active_id)
                 injected_documents = [{
                     **doc,
                     "text": str(doc.get("text") or doc.get("content") or "")[:800],
@@ -1131,7 +1136,7 @@ class MemoryPanel(BasePanel):
             lines.append(f"- {item.get('path') or item.get('source')} (chunk {item.get('chunk_index', 0)}): {str(item.get('text') or item.get('content') or '')[:500]}")
         return "\n".join(lines) or "No matching memories or documents."
 
-    def _answer(self, query, memories, documents):
+    def _answer(self, query, memories, documents, soul_context=""):
         evidence = []
         for item in memories:
             body = item.get("content") or item.get("summary") or item.get("title") or ""
@@ -1148,6 +1153,7 @@ class MemoryPanel(BasePanel):
             "Answer the question using only the evidence below. Synthesize the records into a direct answer; "
             "do not dump raw records. Separate explicit facts from inference, preserve conflicts and uncertainty, "
             "and cite folio IDs or document paths. State what is missing when evidence is insufficient.\n\n"
+            f"Current Library state: {str(soul_context)[:900]}\n"
             f"Question: {query}\n\nEvidence:\n" + "\n\n".join(evidence)
         )
         try:
@@ -1173,16 +1179,17 @@ class MemoryPanel(BasePanel):
             return {"origin": "memory", "status": "success",
                     "data": {"working_count": len(self._working), "entry": record},
                     "functioning": "Captured the current memory checkpoint."}
+        active_id = (context or {}).get("entry_id")
         if action in ("recall", "answer"):
-            memories = self.memory.recall(query, depth=1, top_k=5) if self.memory and query else []
-            documents = self.document_rag.search(query, top_k=5) if self.document_rag and query else []
-            answer = self._answer(query, memories, documents) if action == "answer" else ""
+            memories = self.memory.recall(query, depth=1, top_k=5, exclude_entry_id=active_id) if self.memory and query else []
+            documents = self.document_rag.search(query, top_k=5, exclude_entry_id=active_id) if self.document_rag and query else []
+            answer = self._answer(query, memories, documents, data.get("soul_context", "")) if action == "answer" else ""
             return {"origin": "memory", "status": "success",
                     "data": {"query": query, "results": memories, "documents": documents,
                              "answer": answer, "result": answer or self._format_hits(memories, documents)},
                     "functioning": f"Retrieved {len(memories)} memory records and {len(documents)} document passages."}
         if action == "search_documents":
-            hits = self.document_rag.search(query, top_k=int(data.get("top_k", 8))) if self.document_rag else []
+            hits = self.document_rag.search(query, top_k=int(data.get("top_k", 8)), exclude_entry_id=active_id) if self.document_rag else []
             return {"origin": "memory", "status": "success",
                     "data": {"query": query, "results": hits, "result": self._format_hits([], hits)},
                     "functioning": f"Document RAG found {len(hits)} passages."}

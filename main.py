@@ -135,15 +135,13 @@ class TheLibrary:
             session_name=session.name
         )
         print(f" [Library] Opened new Folio: '{entry.id}' (Title: {entry.title})")
-        # Save the empty in-progress folio before the first retrieval.
-        self.memory.save_entry(entry)
+        # Persist transitions without rebuilding the graph. Publish the completed
+        # node once, after routing, so other requests cannot recall partial work.
+        entry.save(self.memory.entries_dir)
 
         # Step 3: Read graph and indexed-document context after the initial write.
-        recalled_nodes = [
-            node for node in self.memory.recall(user_input, depth=2)
-            if node.get("entry_id") != entry.id
-        ]
-        document_context = self.document_rag.search(user_input, top_k=3)
+        recalled_nodes = self.memory.recall(user_input, depth=2, exclude_entry_id=entry.id)
+        document_context = self.document_rag.search(user_input, top_k=3, exclude_entry_id=entry.id)
         print(f" [Library] Recalled {len(recalled_nodes)} memory node(s) and {len(document_context)} document passage(s).")
         if recalled_nodes:
             entry.add_recalled_context(recalled_nodes)
@@ -151,19 +149,20 @@ class TheLibrary:
                 if "entry_id" in node:
                     entry.links.append(node["entry_id"])
         entry.working_context = {"memory_context": recalled_nodes, "document_context": document_context}
-        self.memory.save_entry(entry)
+        entry.save(self.memory.entries_dir)
 
         def checkpoint(active_entry, event):
             # Persist first; then read the state needed for the next stateless step.
-            self.memory.save_entry(active_entry)
-            memories = [
-                node for node in self.memory.recall(user_input, depth=1, top_k=4, reinforce=False)
-                if node.get("entry_id") != active_entry.id
-            ]
-            documents = self.document_rag.search(user_input, top_k=3)
+            active_entry.save(self.memory.entries_dir)
+            query = user_input
+            if event.startswith("soul_location:") and active_entry.steps:
+                query = str(active_entry.steps[-1].input_data.get("next_need") or user_input)
+            memories = self.memory.recall(query, depth=1, top_k=4, reinforce=False,
+                                          exclude_entry_id=active_entry.id)
+            documents = self.document_rag.search(query, top_k=3, exclude_entry_id=active_entry.id)
             context_data = {"memory_context": memories, "document_context": documents, "event": event}
             active_entry.working_context = context_data
-            self.memory.save_entry(active_entry)
+            active_entry.save(self.memory.entries_dir)
             return context_data
 
         # Step 4: Route through the Dynamic Router & Bouncing Coordination Loop

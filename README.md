@@ -4,6 +4,8 @@
 
 ---
 
+The canonical source is [cowanjoshual-cloud/the-library on main](https://github.com/cowanjoshual-cloud/the-library/tree/main). Start new work from main. Keep personal sessions, memory stores and local document roots out of Git.
+
 ## 💡 The Philosophy & Vision
 
 Traditional agent architectures dump the entire conversation history along with a huge array of tools (JSON schemas) directly into a single LLM prompt. This creates context clutter, hallucinations, fragile reasoning, high token costs, and opaque black-box execution.
@@ -102,7 +104,7 @@ Commands in the REPL:
 python3 -m pytest tests/ -q
 ```
 Validates:
-- Exact format: `Todays price of bitcoin **<current date>** is $<price>`
+- Fresh single-message model calls through routing, optimization, memory and final synthesis with simulated responses
 - Human-readable Markdown step verification
 - Memory graph recall across folios
 - Dynamic runtime panel addition and modification
@@ -127,7 +129,7 @@ Python and shell commands run with the host user's privileges. Their gateway swi
 
 ### Memory and document sources
 
-Every request opens and saves its JSON and Markdown folio before retrieval. Router decisions, Soul transitions, prompt preparation, dispatches, and panel results are checkpointed. The next transition reads the saved folio, relevant episodic memory, and ranked document chunks. Background maintenance refreshes changed files and compiles linked knowledge articles.
+Every request opens and saves its JSON and Markdown folio before retrieval. Router decisions, Soul transitions, prompt preparation, dispatches, and panel results are checkpointed. Each transition uses the current folio state and retrieves evidence for its next task. The graph receives the completed folio once. Background maintenance refreshes changed files and compiles linked knowledge articles.
 
 Project and Library data are persistent base sources. The Memory panel manages additional roots or one-off indexing:
 

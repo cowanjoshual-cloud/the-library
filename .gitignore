@@ -27,3 +27,5 @@ library/master_index.md
 # document index and Soul working state (runtime data)
 library/document_rag.sqlite3*
 library/soul/
+
+library/document_sources.json

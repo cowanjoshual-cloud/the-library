@@ -37,3 +37,5 @@ The order for a transition is: persist the completed step, reload/write Soul sta
 ## Source management
 
 Use Memory actions sources, add_source, remove_source, index_path, search_documents, answer, and refresh. Adding a source indexes it immediately and keeps it watched. Removing one preserves indexed files covered by another root. index_path can index a file once or index a directory without making it persistent; set add_root=true to keep it watched. Search results contain paths and chunk ordinals for citations.
+
+When changing recall, run python3 -m pytest -q tests/test_memory_transitions.py. Keep checkpoint reads free of reinforcement. Verify that the active folio is excluded before ranking and that each model call receives its own location.

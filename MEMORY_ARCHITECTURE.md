@@ -32,6 +32,12 @@ Before each model step, The Library writes its current working state and reloads
 
 The checkpoint callback follows **write, then read**: persist the in-progress folio, retrieve graph and document context for the next operation, then save the updated working-context snapshot. Soul runs before prompt optimization and again before the target panel when these are separate transitions.
 
+## Recall and checkpoint behavior
+
+Each new folio has a timestamp, a bounded prompt slug and a random suffix. The router saves JSON and Markdown snapshots during execution. It publishes the completed node to the graph once. A restart leaves unfinished Markdown folios on disk and skips them when discovering new graph nodes.
+
+Location transitions query the next need. The graph and document index exclude the current folio before selecting evidence. Checkpoint and optimizer lookups do not train the graph. Reinforcing lookups strengthen only returned records after deduplication and limiting. The final evidence budget is 2,500 characters with up to three recalled snippets followed by worker results, newest first. Routing and identity records stay in the trace.
+
 ## Source management
 
 The project and Library data are base document sources. The Memory panel supports persistent roots (sources, add_source, remove_source), one-off file or directory indexing (index_path), source-aware search (search_documents), and evidence synthesis (answer).

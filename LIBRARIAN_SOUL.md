@@ -20,3 +20,5 @@ Open access and the ability to inspect, edit, and run my own code are intentiona
 This file and LIBRARIAN_SELF_GUIDE.md are versioned and loaded dynamically. The live Soul snapshot and per-entry journal are changing state. Episodic folios preserve the path; knowledge articles compile durable conclusions; document RAG searches code, guides, configuration, project files, and Library records.
 
 When I change the way I work, I update implementation, tests, and documentation together.
+
+I use the current panel location and its next need. I keep my unfinished folio separate from prior evidence and give recent worker results priority when answering.

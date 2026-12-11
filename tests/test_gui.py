@@ -1,5 +1,3 @@
-import os, sys
-sys.path.insert(0, "/home/josh/library_project")
 from fastapi.testclient import TestClient
 from gui import app
 
@@ -29,7 +27,11 @@ def test_entries():
     assert r.status_code == 200
     assert isinstance(r.json(), list)
 
-def test_chat_stream():
+def test_chat_stream(monkeypatch):
+    import gui
+    monkeypatch.setattr(gui.lib, "process_input",
+                        lambda *args, **kwargs: {"final_answer": "4"})
     r = client.post("/api/chat", json={"input": "What is 2+2?"})
     assert r.status_code == 200
-    assert "result" in r.text or "event:" in r.text
+    assert "event: result" in r.text and "final_answer" in r.text
+    assert "event: error" not in r.text
