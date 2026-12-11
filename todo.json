@@ -1,5 +1,5 @@
 {
-  "current_phase": "Continuous stateless memory, Soul, and document RAG",
+  "current_phase": "Continuous stateless memory, Soul, and document RAG — implemented and verified",
   "tasks": [
     {
       "id": 1,
@@ -112,34 +112,34 @@
       "status": "completed"
     },
     {
-      "id": 11,
+      "id": 23,
       "description": "Write the in-progress folio before reads and checkpoint routing, Soul, prompt, dispatch, and panel-result transitions.",
-      "status": "in_progress"
+      "status": "completed"
     },
     {
-      "id": 12,
+      "id": 24,
       "description": "Index project and Library data with provenance; support optional persistent roots and one-off document indexing.",
-      "status": "in_progress"
+      "status": "completed"
     },
     {
-      "id": 13,
+      "id": 25,
       "description": "Load the Library identity and self-editing guide dynamically through a Soul panel with compact state injection.",
-      "status": "in_progress"
+      "status": "completed"
     },
     {
-      "id": 14,
+      "id": 26,
       "description": "Use fresh stateless model calls per routing transition with compact target-specific prompts.",
-      "status": "in_progress"
+      "status": "completed"
     },
     {
-      "id": 15,
+      "id": 27,
       "description": "Keep open host access as the default and make project-only behavior opt-in.",
-      "status": "in_progress"
+      "status": "completed"
     },
     {
-      "id": 16,
+      "id": 28,
       "description": "Verify persistence, document roots, Soul state, stateless calls, and access defaults.",
-      "status": "in_progress"
+      "status": "completed"
     }
   ]
 }
