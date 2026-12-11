@@ -23,3 +23,7 @@ loras/datasets/
 
 # curated index references runtime folios
 library/master_index.md
+
+# document index and Soul working state (runtime data)
+library/document_rag.sqlite3*
+library/soul/
