@@ -10,6 +10,7 @@ from memory import TheLibraryMemory, LibraryEntry
 from lora_manager import LoRAManager
 from session_manager import SessionManager
 from router_dynamic import DynamicRouter
+from document_rag import DocumentRAG
 
 class TheLibrary:
     """
@@ -19,19 +20,20 @@ class TheLibrary:
     The agent IS the Library. Its fundamental job is to create and complete
     Library Entries, coordinating decoupled panels via a dynamic router loop.
     """
-    def __init__(self, base_dir: str = "/home/josh/library_project"):
-        self.base_dir = base_dir
+    def __init__(self, base_dir: Optional[str] = None):
+        self.base_dir = os.path.abspath(base_dir or os.environ.get("LIBRARY_HOME") or os.path.dirname(os.path.abspath(__file__)))
         
         # 1. Open Memory Core (Markdown-backed)
-        self.memory = TheLibraryMemory(storage_dir=os.path.join(base_dir, "library"))
+        self.memory = TheLibraryMemory(storage_dir=os.path.join(self.base_dir, "library"))
+        self.document_rag = DocumentRAG(project_root=os.path.dirname(os.path.abspath(__file__)), storage_dir=self.memory.storage_dir)
         
         # 2. Infrastructure & Model Discovery
         self.model_registry = ModelRegistry()
         self.gateway = ToolGateway()
-        self.lora_manager = LoRAManager()
+        self.lora_manager = LoRAManager(base_dir=self.base_dir)
         
         # 3. Decoupled Panel System (can be modified and added at runtime)
-        self.panel_registry = PanelRegistry(self.model_registry, self.gateway, memory=self.memory)
+        self.panel_registry = PanelRegistry(self.model_registry, self.gateway, memory=self.memory, document_rag=self.document_rag)
         
         # 4. Session Manager
         self.session_manager = SessionManager(self.memory)
@@ -42,6 +44,7 @@ class TheLibrary:
         # 6. The Librarian Engine (Background Memory Consolidation & LoRA Pipeline)
         from librarian import TheLibrarian
         self.librarian = TheLibrarian(self.memory, self.gateway, base_dir=self.base_dir)
+        self.librarian.start_background(self.document_rag)
 
     # -------------------------------------------------------------
     # Memory Consolidation & LoRA Pipeline
@@ -125,14 +128,6 @@ class TheLibrary:
             print(f" [Library] Initializing new session: '{session_name}'")
             session = self.session_manager.create_session(session_name)
 
-        # Step 0: Hotload prompt into Memory Panel (working memory)
-        try:
-            mp = self.panel_registry.get("memory")
-            if mp:
-                mp.execute({"action": "hotload", "prompt": user_input})
-        except Exception:
-            pass
-
         # Step 2: Open a new Library Entry
         entry: LibraryEntry = self.memory.create_entry(
             user_prompt=user_input,
@@ -140,39 +135,51 @@ class TheLibrary:
             session_name=session.name
         )
         print(f" [Library] Opened new Folio: '{entry.id}' (Title: {entry.title})")
+        # Save the empty in-progress folio before the first retrieval.
+        self.memory.save_entry(entry)
 
-        # Step 3: Memory Recall across previous Library entries
-        recalled_nodes = self.memory.recall(user_input, depth=2)
-        print(f" [Library] Recalled {len(recalled_nodes)} relevant context node(s) from memory.")
+        # Step 3: Read graph and indexed-document context after the initial write.
+        recalled_nodes = [
+            node for node in self.memory.recall(user_input, depth=2)
+            if node.get("entry_id") != entry.id
+        ]
+        document_context = self.document_rag.search(user_input, top_k=3)
+        print(f" [Library] Recalled {len(recalled_nodes)} memory node(s) and {len(document_context)} document passage(s).")
         if recalled_nodes:
             entry.add_recalled_context(recalled_nodes)
-            # Add links to referenced nodes
             for node in recalled_nodes:
                 if "entry_id" in node:
                     entry.links.append(node["entry_id"])
+        entry.working_context = {"memory_context": recalled_nodes, "document_context": document_context}
+        self.memory.save_entry(entry)
+
+        def checkpoint(active_entry, event):
+            # Persist first; then read the state needed for the next stateless step.
+            self.memory.save_entry(active_entry)
+            memories = [
+                node for node in self.memory.recall(user_input, depth=1, top_k=4, reinforce=False)
+                if node.get("entry_id") != active_entry.id
+            ]
+            documents = self.document_rag.search(user_input, top_k=3)
+            context_data = {"memory_context": memories, "document_context": documents, "event": event}
+            active_entry.working_context = context_data
+            self.memory.save_entry(active_entry)
+            return context_data
 
         # Step 4: Route through the Dynamic Router & Bouncing Coordination Loop
         print(f" [Library] Dispatching entry to Prompt Router for panel coordination...")
         coord_result = self.router.coordinate_entry(
             entry=entry,
             session_history=session.get_recent_history(max_turns=4) if hasattr(session, "get_recent_history") else session.history[-4:],
-            synthesis_model=model
+            synthesis_model=model,
+            checkpoint=checkpoint
         )
 
         final_answer = coord_result.get("final_answer", "")
 
-        # Record panel outputs into Memory Panel working memory
-        try:
-            mp = self.panel_registry.get("memory")
-            if mp:
-                step_records = coord_result.get("steps") or [s.to_dict() for s in entry.steps]
-                mp.execute({"action": "hotload", "prompt": user_input, "panel_outputs": step_records})
-                mp.execute({"action": "synthesize"})
-        except Exception:
-            pass
-
-        # Step 5: Save and Persist the Complete Human-Readable Markdown Entry
+        # Persist the final folio and coalesce background index/compilation work.
         entry_md_path = self.memory.save_entry(entry)
+        self.librarian.schedule_maintenance(self.document_rag)
         print(f" [Library] Folio completed & saved to: {entry_md_path}")
 
         # Step 6: Update Session with Turns and Folio Reference

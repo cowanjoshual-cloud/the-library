@@ -41,10 +41,12 @@ The Router is an autonomous reasoning coordinator:
 ```
 the-library/
 ├── main.py                 # Central orchestrator: 'TheLibrary' agent and interactive CLI
-├── memory.py               # Human-readable LibraryEntry folio engine & TheLibraryMemory graph
-├── router_dynamic.py       # Autonomous Decision & Reflection Router
-├── panels.py               # Core Panels: CodeRunner, FileManager, WebReader, Search, Optimizer
-├── gateway.py              # Secure ToolGateway (subprocess sandbox, crypto API, web fetch)
+├── memory.py               # Durable JSON/Markdown folios and episodic graph memory
+├── document_rag.py         # Incremental SQLite FTS5 / lexical source retrieval
+├── soul.py                 # Dynamic identity and per-panel working state
+├── router_dynamic.py       # Fresh stateless routing with write-before-read checkpoints
+├── panels.py               # Memory, RAG, search, code, filesystem and system panels
+├── gateway.py              # Open ToolGateway for host and external capabilities
 ├── session_manager.py      # Session management with JSON and Markdown transcript logs
 ├── model_registry.py       # Local GGUF and Ollama model capability discovery
 ├── test_suite.py           # Verification test suite (5 comprehensive suites)
@@ -61,8 +63,10 @@ the-library/
 | :--- | :--- | :--- | :--- |
 | **Prompt Optimizer** | `prompt_optimizer` | `prompt_optimization`, `context_distillation` | Isolates target queries and strips noisy conversational preambles. |
 | **Search Panel** | `search_panel` | `web_search`, `crypto_price`, `live_data` | Fetches live market quotes and web facts via secure gateway. |
-| **Code Runner** | `code_runner` | `code_execute`, `computation` | Sandboxed Python code execution for math, data, and algorithms. |
-| **Workspace File System** | `file_manager` | `file_read`, `file_write`, `file_list` | Sandboxed file I/O and directory inspection in the workspace. |
+| **Memory & Document Library** | `memory` | `memory_recall`, `document_search`, `document_sources` | Answers from memory and indexed files; manages persistent roots and one-off paths. |
+| **Soul and Working Context** | `soul` | `identity_load`, `working_state` | Reloads identity and self-editing guidance and records location and next need. |
+| **Code Runner** | `code_runner` | `code_execute`, `computation` | Executes Python through the open gateway. |
+| **Workspace File System** | `file_manager` | `file_read`, `file_write`, `file_list` | Reads and modifies files through the open gateway. |
 | **Web Deep Reader** | `web_reader` | `web_fetch_page`, `article_extraction` | Fetches full web pages, strips HTML, and extracts clean article text. |
 | **Model Selection** | `model_selector` | `model_discovery`, `weight_verification` | Inspects and validates local Ollama and GGUF model weights. |
 
@@ -105,47 +109,47 @@ Validates:
 
 ---
 
-## 🔒 Security Model & Configuration
+## 🌌 Access Model & Configuration
 
-The Library is designed for local-first, single-user operation. Key security boundaries:
+The Library is intentionally open. It can inspect and modify its own source, use the filesystem and shell through its panels, and access capabilities available to its host process. Normal operating-system permissions still determine what the account running The Library can reach.
 
-### GUI Binding (Default: Localhost Only)
-The web GUI binds to `127.0.0.1:8765` by default. The panel API has no authentication.
-```bash
-# Default (secure): localhost only
-python3 gui.py
+The gateway and self-modifier are open by default. Project-only behavior is an explicit opt-in:
 
-# Override via env (use with reverse proxy + auth in production)
-LIBRARY_GUI_HOST=0.0.0.0 python3 gui.py
-```
+    # Open host access is the default
+    python3 main.py
 
-### Self-Modification Guard (Project-Local by Default)
-The `self_modifier` panel and live panel hot-reload are restricted to the project directory.
-```bash
-# Default: reads/writes only inside the project directory
-python3 main.py
+    # Optional project-only gateway and self-modifier behavior
+    LIBRARY_OPEN_ACCESS=0 LIBRARY_ALLOW_OUTSIDE_PROJECT=0 python3 main.py
 
-# Opt-out (allows arbitrary filesystem access - USE WITH CAUTION)
-LIBRARY_ALLOW_OUTSIDE_PROJECT=1 python3 main.py
-```
+The GUI binds to 127.0.0.1:8765 by default. Set LIBRARY_GUI_HOST=0.0.0.0 only when you intend to expose it through your network and have arranged access controls.
 
-### Open Access Toggle (Runtime)
-The `ToolGateway` exposes an `open_access` mode for external callers (disabled by default).
-```bash
-LIBRARY_OPEN_ACCESS=1 python3 main.py
-```
+### Memory and document sources
 
-### Environment Variables Summary
+Every request opens and saves its JSON and Markdown folio before retrieval. Router decisions, Soul transitions, prompt preparation, dispatches, and panel results are checkpointed. The next transition reads the saved folio, relevant episodic memory, and ranked document chunks. Background maintenance refreshes changed files and compiles linked knowledge articles.
+
+Project and Library data are persistent base sources. The Memory panel manages additional roots or one-off indexing:
+
+- sources: list configured roots.
+- add_source: add and immediately index a persistent directory.
+- remove_source: stop tracking a non-base root and remove indexed content not covered by another active root.
+- index_path: index a file or directory; set add_root=true to keep a directory watched.
+- search_documents: search indexed documents with source paths and chunk references.
+- answer: synthesize a response from episodic memory and document evidence with citations.
+
+Additional roots are saved in library/document_sources.json. SQLite FTS5 is used when available, with a lexical fallback otherwise. Search results keep path and chunk provenance.
+
+### Environment variables
+
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `LIBRARY_GUI_HOST` | `127.0.0.1` | GUI bind address |
-| `LIBRARY_ALLOW_OUTSIDE_PROJECT` | `0` | Allow self-modifier/terminal outside project |
-| `LIBRARY_OPEN_ACCESS` | `0` | Enable unauthenticated gateway access |
+| LIBRARY_HOME | Repository directory | Select persistent home and runtime data location. |
+| LIBRARY_GUI_HOST | 127.0.0.1 | GUI bind address. |
+| LIBRARY_OPEN_ACCESS | 1 | Set to 0 to opt into project-only gateway behavior. |
+| LIBRARY_ALLOW_OUTSIDE_PROJECT | 1 | Set to 0 to opt into project-only self-modification. |
+| LIBRARY_DOCUMENT_ROOTS | empty | Path-separated additional persistent document roots. |
+| LIBRARY_RAG_MAX_FILE_BYTES | 8 MiB | Maximum source file size indexed by document RAG. |
 
-### Runtime Data (Gitignored)
-
-`library/entries/`, `library/activity/`, `library/archive/`, `library/graph_state.json`, `library/knowledge/`, and `sessions/` are runtime data generated by the agent. They are gitignored and recreated on first run, so the public repository contains the engine rather than a personal memory store.
-
+The Soul panel reloads the Library identity and self-editing guide at every transition, while each model call receives only a compact location/task state and a few ranked evidence passages. The full codebase and guide are searchable without being dumped into every prompt.
 ---
 
 ## 📊 Offline Retrieval Evaluation

@@ -21,6 +21,8 @@ import math
 import re
 import datetime
 import shutil
+import threading
+import functools
 from collections import Counter
 from difflib import SequenceMatcher
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -29,6 +31,15 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _serialized_memory_method(func):
+    """Serialize graph reads and writes; RLock permits nested persistence calls."""
+    @functools.wraps(func)
+    def wrapped(self, *args, **kwargs):
+        with self.lock:
+            return func(self, *args, **kwargs)
+    return wrapped
+
 
 def _now_iso() -> str:
     return datetime.datetime.now().isoformat()
@@ -141,7 +152,8 @@ class LibraryEntry:
         self.user_prompt = user_prompt
         self.title = title or self._generate_title(user_prompt)
         self.recalled_context: List[Dict[str, Any]] = []
-        self.steps: List[LibraryStep] = []
+        self.working_context: Dict[str, Any] = {}
+        self.steps: List[LibraryStep] =
         self.synthesis: Optional[str] = None
         self.links: List[str] = []
         self.tags: List[str] = []
@@ -241,6 +253,7 @@ class LibraryEntry:
             "status": self.status,
             "user_prompt": self.user_prompt,
             "recalled_context": self.recalled_context,
+            "working_context": self.working_context,
             "steps": [s.to_dict() for s in self.steps],
             "synthesis": self.synthesis,
             "links": self.links,
@@ -261,6 +274,7 @@ class LibraryEntry:
         e.completed_at = d.get("completed_at")
         e.status = d.get("status", "in_progress")
         e.recalled_context = d.get("recalled_context", [])
+        e.working_context = d.get("working_context", {})
         e.steps = [LibraryStep.from_dict(s) for s in d.get("steps", [])]
         e.synthesis = d.get("synthesis")
         e.links = d.get("links", [])
@@ -298,7 +312,7 @@ class LibraryEntry:
         lines.append(f"| **Tags** | {tags_str} |")
         if self.links:
             links_str = ", ".join(
-                f"[{link}](file:///home/josh/library_project/library/entries/{link}.md)"
+                f"[{link}]({link}.md)"
                 for link in self.links
             )
         else:
@@ -380,23 +394,32 @@ class LibraryEntry:
             for link in self.links:
                 lines.append(
                     f"  - Linked to folio: "
-                    f"[{link}](file:///home/josh/library_project/library/entries/{link}.md)"
+                    f"[{link}]({link}.md)"
                 )
         else:
             lines.append("- *Entry stands as a primary root node in the current session graph.*")
 
         return "\n".join(lines)
 
-    def save(self, base_dir: str = "/home/josh/library_project/library/entries") -> str:
-        """Atomically persists the human-readable Markdown file to disk."""
+    def save(self, base_dir: Optional[str] = None) -> str:
+        """Atomically persist a readable folio and resumable JSON snapshot."""
+        if base_dir is None:
+            home = os.environ.get("LIBRARY_HOME") or os.path.dirname(os.path.abspath(__file__))
+            base_dir = os.path.join(home, "library", "entries")
         os.makedirs(base_dir, exist_ok=True)
-        path = os.path.join(base_dir, f"{self.id}.md")
-        tmp_path = path + ".tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            f.write(self.to_markdown())
-        os.replace(tmp_path, path)
-        return path
-
+        md_path = os.path.join(base_dir, f"{self.id}.md")
+        json_path = os.path.join(base_dir, f"{self.id}.json")
+        for target, writer in (
+            (json_path, lambda fh: json.dump(self.to_dict(), fh, ensure_ascii=False, indent=2, default=str)),
+            (md_path, lambda fh: fh.write(self.to_markdown())),
+        ):
+            tmp_path = target + ".tmp"
+            with open(tmp_path, "w", encoding="utf-8") as fh:
+                writer(fh)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, target)
+        return md_path
 
 # ---------------------------------------------------------------------------
 # TF-IDF Vocabulary — lightweight semantic scorer (no GPU)
@@ -513,14 +536,16 @@ class TheLibraryMemory:
 
     def __init__(
         self,
-        storage_dir: str = "/home/josh/library_project/library",
+        storage_dir: Optional[str] = None,
         half_life_hours: float = 48.0,
     ):
-        self.storage_dir = storage_dir
-        self.entries_dir = os.path.join(storage_dir, "entries")
-        self.knowledge_dir = os.path.join(storage_dir, "knowledge")
-        self.archive_dir = os.path.join(storage_dir, "archive")
-        self.graph_state_path = os.path.join(storage_dir, "graph_state.json")
+        self.lock = threading.RLock()
+        default_home = os.environ.get("LIBRARY_HOME") or os.path.dirname(os.path.abspath(__file__))
+        self.storage_dir = os.path.abspath(storage_dir or os.path.join(default_home, "library"))
+        self.entries_dir = os.path.join(self.storage_dir, "entries")
+        self.knowledge_dir = os.path.join(self.storage_dir, "knowledge")
+        self.archive_dir = os.path.join(self.storage_dir, "archive")
+        self.graph_state_path = os.path.join(self.storage_dir, "graph_state.json")
 
         self.HALF_LIFE_HOURS = half_life_hours
 
@@ -576,6 +601,7 @@ class TheLibraryMemory:
             self.edge_weights = {}
             self._id_to_node_idx = {}
 
+    @_serialized_memory_method
     def save_graph_state(self):
         """
         Persists the Hebbian weight matrix and node metadata to disk.
@@ -614,6 +640,7 @@ class TheLibraryMemory:
                     pass
             raise
 
+    @_serialized_memory_method
     def _sync_filesystem(self):
         """
         Scans entries/ and knowledge/ for any .md files not yet in the graph
@@ -697,6 +724,7 @@ class TheLibraryMemory:
 
     # -- Entry lifecycle ------------------------------------------------------
 
+    @_serialized_memory_method
     def create_entry(
         self,
         user_prompt: str,
@@ -720,6 +748,7 @@ class TheLibraryMemory:
         self.entries[entry_id] = entry
         return entry
 
+    @_serialized_memory_method
     def save_entry(self, entry: LibraryEntry) -> str:
         """
         Persists the folio as Markdown, then registers or updates the neural node.
@@ -769,6 +798,7 @@ class TheLibraryMemory:
         self.save_graph_state()
         return path
 
+    @_serialized_memory_method
     def add_entry(self, content: str, context: str, links: Optional[List[int]] = None) -> int:
         """Legacy compatibility: adds a raw node without a Markdown folio."""
         node_id = len(self.nodes)
@@ -834,6 +864,7 @@ class TheLibraryMemory:
             neighbours.sort(key=lambda x: x[1], reverse=True)
         return adjacency
 
+    @_serialized_memory_method
     def recall(
         self,
         query: str,
@@ -1234,6 +1265,7 @@ class TheLibraryMemory:
         return "\n".join(lines)
 
     # -- Backwards compatibility alias (internal use in _load_existing_entries) -
+    @_serialized_memory_method
     def _load_existing_entries(self):
         """Alias kept for Librarian compatibility: re-syncs filesystem."""
         self.nodes = []

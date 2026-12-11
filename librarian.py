@@ -33,6 +33,8 @@ import json
 import re
 import datetime
 import math
+import queue
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 from gateway import ToolGateway
@@ -66,6 +68,50 @@ class TheLibrarian:
 
         for d in (self.knowledge_dir, self.datasets_dir, self.weights_dir):
             os.makedirs(d, exist_ok=True)
+
+        self._maintenance_queue = queue.Queue(maxsize=1)
+        self._maintenance_thread = None
+        self._maintenance_lock = threading.RLock()
+        self._maintenance_status = {"state": "stopped", "last_error": None, "last_completed_at": None}
+
+    def start_background(self, document_rag=None):
+        """Start one coalescing maintenance worker and queue the initial refresh."""
+        with self._maintenance_lock:
+            if self._maintenance_thread and self._maintenance_thread.is_alive():
+                return
+            def worker():
+                self._maintenance_status["state"] = "idle"
+                while True:
+                    job = self._maintenance_queue.get()
+                    try:
+                        self._maintenance_status["state"] = "indexing"
+                        rag = job.get("document_rag")
+                        if rag:
+                            self._maintenance_status["index_result"] = rag.refresh()
+                        self._maintenance_status["state"] = "compiling"
+                        self._maintenance_status["compile_result"] = self.consolidate_memory()
+                        self._maintenance_status["last_error"] = None
+                        self._maintenance_status["last_completed_at"] = datetime.datetime.now().isoformat()
+                    except Exception as exc:
+                        self._maintenance_status["last_error"] = str(exc)
+                    finally:
+                        self._maintenance_status["state"] = "idle"
+                        self._maintenance_queue.task_done()
+            self._maintenance_status["state"] = "starting"
+            self._maintenance_thread = threading.Thread(target=worker, name="library-maintenance", daemon=True)
+            self._maintenance_thread.start()
+        self.schedule_maintenance(document_rag)
+
+    def schedule_maintenance(self, document_rag=None):
+        """Queue background indexing and compilation; coalesce if work is already queued."""
+        try:
+            self._maintenance_queue.put_nowait({"document_rag": document_rag})
+            return {"queued": True}
+        except queue.Full:
+            return {"queued": False, "coalesced": True}
+
+    def background_status(self):
+        return dict(self._maintenance_status)
 
     # =========================================================================
     # 1. Thematic Knowledge Consolidation
@@ -274,6 +320,34 @@ class TheLibrarian:
             f"recorded in The Library related to **{title}**.\n"
         )
 
+        # Compile a compact, evidence-linked knowledge synthesis with the configured model.
+        evidence = []
+        for folio in folios_sorted[-80:]:
+            evidence.append({
+                "folio_id": folio.get("id"),
+                "created_at": folio.get("created_at"),
+                "prompt": (folio.get("user_prompt") or "")[:400],
+                "synthesis": (folio.get("synthesis") or "")[:700],
+                "tags": folio.get("tags", []),
+            })
+        compiled_synthesis = ""
+        try:
+            self.gateway.grant_permission("librarian", "ai_completion")
+            result = self.gateway.execute("librarian", "ai_completion", {
+                "prompt": (
+                    "Compile these Library records into durable knowledge for future retrieval. "
+                    "Separate explicit records from inferences, preserve disagreements and dates, "
+                    "do not invent missing facts, cite contributing folio IDs, and state open questions. "
+                    "Return concise Markdown with stable knowledge and changes over time.\n\n"
+                    + json.dumps(evidence, ensure_ascii=False, default=str)
+                ),
+                "num_predict": 900,
+            })
+            if isinstance(result, dict):
+                compiled_synthesis = (result.get("response") or "").strip()
+        except Exception:
+            compiled_synthesis = ""
+
         # Domain-specific timeline / synthesis section
         if "crypto" in topic:
             lines.append("### Asset Price Progression and Observations\n")
@@ -316,6 +390,12 @@ class TheLibrarian:
             lines.append("- DuckDuckGo search used as primary retrieval layer.")
             lines.append("- WebReaderPanel deep-fetches HTML pages and strips them to clean Markdown.")
             lines.append("- All fetched content is stored in the folio step record for future recall.\n")
+
+        lines.append("## Compiled Knowledge from Evidence\n")
+        if compiled_synthesis:
+            lines.append(compiled_synthesis + "\n")
+        else:
+            lines.append("Model synthesis was unavailable during this pass; the source-linked timeline follows.\n")
 
         # Chronological folio references
         lines.append("## 2. Contributing Folio References\n")
