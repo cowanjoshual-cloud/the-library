@@ -321,27 +321,56 @@ class TheLibrarian:
         )
 
         # Compile a compact, evidence-linked knowledge synthesis with the configured model.
+        # Keep every background compilation call small. The prior compiled
+        # article carries durable knowledge forward; recent records add changes.
+        previous_knowledge = ""
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    previous_knowledge = fh.read()
+                marker = "## Compiled Knowledge from Evidence"
+                if marker in previous_knowledge:
+                    previous_knowledge = previous_knowledge.split(marker, 1)[1]
+                previous_knowledge = " ".join(previous_knowledge.split())[:1800]
+            except OSError:
+                previous_knowledge = ""
+        selected_folios = folios_sorted[-16:]
         evidence = []
-        for folio in folios_sorted[-80:]:
+        for folio in selected_folios:
             evidence.append({
                 "folio_id": folio.get("id"),
                 "created_at": folio.get("created_at"),
-                "prompt": (folio.get("user_prompt") or "")[:400],
-                "synthesis": (folio.get("synthesis") or "")[:700],
+                "prompt": (folio.get("user_prompt") or "")[:180],
+                "synthesis": (folio.get("synthesis") or "")[:320],
                 "tags": folio.get("tags", []),
             })
         compiled_synthesis = ""
         try:
+            from soul import SoulPanel
+            soul_result = SoulPanel(self.base_dir, self.memory).execute({
+                "entry_id": f"background-compile-{topic_slug}",
+                "location": f"librarian/knowledge_compilation/{topic_slug}",
+                "phase": "background_compilation",
+                "next_need": f"Compile {len(selected_folios)} recent {title} records with prior compiled knowledge.",
+                "memory_refs": [folio.get("id") for folio in selected_folios],
+                "last_step": {"panel_id": "librarian", "action": "knowledge_compilation"},
+            })
+            soul_context = soul_result.get("data", {}).get("soul_context", "")
             self.gateway.grant_permission("librarian", "ai_completion")
             result = self.gateway.execute("librarian", "ai_completion", {
                 "prompt": (
-                    "Compile these Library records into durable knowledge for future retrieval. "
+                    "You are The Library compiling a fresh background knowledge step. "
+                    "Use only the compact identity, current location, prior compiled article, and selected records below. "
                     "Separate explicit records from inferences, preserve disagreements and dates, "
                     "do not invent missing facts, cite contributing folio IDs, and state open questions. "
-                    "Return concise Markdown with stable knowledge and changes over time.\n\n"
+                    "Carry forward durable knowledge from the prior article and add only supported changes. "
+                    "Return concise Markdown.\n\n"
+                    f"Library Soul and current location:\n{soul_context[:1000] or '(not loaded)'}\n\n"
+                    f"Prior compiled knowledge:\n{previous_knowledge or '(none)'}\n\n"
+                    "Selected recent records:\n"
                     + json.dumps(evidence, ensure_ascii=False, default=str)
                 ),
-                "num_predict": 900,
+                "num_predict": 550,
             })
             if isinstance(result, dict):
                 compiled_synthesis = (result.get("response") or "").strip()
