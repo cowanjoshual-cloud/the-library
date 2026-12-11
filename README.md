@@ -61,7 +61,7 @@ the-library/
 | :--- | :--- | :--- | :--- |
 | **Prompt Optimizer** | `prompt_optimizer` | `prompt_optimization`, `context_distillation` | Isolates target queries and strips noisy conversational preambles. |
 | **Search Panel** | `search_panel` | `web_search`, `crypto_price`, `live_data` | Fetches live market quotes and web facts via secure gateway. |
-| **Code Runner** | `code_runner` | `code_execute`, `computation` | Sandboxed Python code execution for math, data, and algorithms. |
+| **Code Runner** | `code_runner` | `code_execute`, `computation` | Optional Python subprocess execution for math and data; runs with the user's privileges and is disabled by default. |
 | **Workspace File System** | `file_manager` | `file_read`, `file_write`, `file_list` | Sandboxed file I/O and directory inspection in the workspace. |
 | **Web Deep Reader** | `web_reader` | `web_fetch_page`, `article_extraction` | Fetches full web pages, strips HTML, and extracts clean article text. |
 | **Model Selection** | `model_selector` | `model_discovery`, `weight_verification` | Inspects and validates local Ollama and GGUF model weights. |
@@ -110,7 +110,7 @@ Validates:
 The Library is designed for local-first, single-user operation. Key security boundaries:
 
 ### GUI Binding (Default: Localhost Only)
-The web GUI binds to `127.0.0.1:8765` by default. The panel API has no authentication.
+The web GUI binds to `127.0.0.1:8765` by default. The panel API has no authentication. Keep it on localhost unless a separately authenticated reverse proxy protects it.
 ```bash
 # Default (secure): localhost only
 python3 gui.py
@@ -118,6 +118,20 @@ python3 gui.py
 # Override via env (use with reverse proxy + auth in production)
 LIBRARY_GUI_HOST=0.0.0.0 python3 gui.py
 ```
+
+### Runtime Data Location
+By default, memory, sessions, and LoRA files live under the checked-out project directory. Set `LIBRARY_HOME` to keep data somewhere else or share a stable data location across upgrades:
+```bash
+LIBRARY_HOME="$HOME/.local/share/the-library" python3 main.py --interactive
+```
+
+### Code and Terminal Execution
+`code_execute` and `terminal_execute` start Python or shell subprocesses with the current user's operating-system privileges. A subprocess is **not** a security sandbox. Both actions are disabled by default and require explicit opt-in for a trusted local deployment:
+```bash
+LIBRARY_ALLOW_CODE_EXECUTION=1 python3 main.py --interactive
+LIBRARY_ALLOW_TERMINAL_EXECUTION=1 python3 main.py --interactive
+```
+Do not enable these for untrusted prompts, shared users, or an unauthenticated remote GUI.
 
 ### Self-Modification Guard (Project-Local by Default)
 The `self_modifier` panel and live panel hot-reload are restricted to the project directory.
@@ -130,7 +144,7 @@ LIBRARY_ALLOW_OUTSIDE_PROJECT=1 python3 main.py
 ```
 
 ### Open Access Toggle (Runtime)
-The `ToolGateway` exposes an `open_access` mode for external callers (disabled by default).
+The `ToolGateway` exposes an `open_access` mode for external callers (disabled by default). It cannot be enabled from a panel at runtime; set the environment variable before starting.
 ```bash
 LIBRARY_OPEN_ACCESS=1 python3 main.py
 ```
@@ -139,6 +153,9 @@ LIBRARY_OPEN_ACCESS=1 python3 main.py
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `LIBRARY_GUI_HOST` | `127.0.0.1` | GUI bind address |
+| `LIBRARY_HOME` | Project directory | Runtime memory, sessions, and LoRA data directory |
+| `LIBRARY_ALLOW_CODE_EXECUTION` | `0` | Allow arbitrary Python subprocess execution |
+| `LIBRARY_ALLOW_TERMINAL_EXECUTION` | `0` | Allow arbitrary shell subprocess execution |
 | `LIBRARY_ALLOW_OUTSIDE_PROJECT` | `0` | Allow self-modifier/terminal outside project |
 | `LIBRARY_OPEN_ACCESS` | `0` | Enable unauthenticated gateway access |
 

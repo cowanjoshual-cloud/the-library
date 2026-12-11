@@ -13,11 +13,12 @@ import time
 class ToolGateway:
     """Gateway that mediates between Panels and external capabilities.
 
-    Open-access mode (default OFF): panels may reach the entire filesystem and
-    any action. Toggle at runtime via `gateway_config` or env var
-    LIBRARY_OPEN_ACCESS=0 for the legacy workspace sandbox. Every write,
-    delete and module reload is appended to library/activity/gateway_audit.jsonl
-    so nothing happens off the record.
+    Open-access mode (default OFF): panel file actions may reach the entire
+    filesystem. It may be disabled at runtime, but enabling it requires
+    LIBRARY_OPEN_ACCESS=1 at startup. Python and shell subprocesses are separately
+    disabled by default because they run with the user's privileges. Mutating
+    actions receive a best-effort metadata record in
+    library/activity/gateway_audit.jsonl; code and file contents are omitted.
     """
 
     USER_AGENT = "Mozilla/5.0 (TheLibrary-Agent/1.0)"
@@ -42,9 +43,8 @@ class ToolGateway:
                              "system_info", "module_reload", "gateway_config"]
         }
 
-    # Control-plane actions every panel may call (open_access can always be
-    # re-enabled from sandbox mode through gateway_config).
-    ALWAYS_ALLOWED = {"gateway_config"}
+    # No control-plane action is implicitly available to every panel.
+    ALWAYS_ALLOWED = set()
 
     def grant_permission(self, panel_id: str, action: str):
         """Allows dynamically registering permissions for new or modified panels."""
@@ -88,8 +88,18 @@ class ToolGateway:
             target = os.path.abspath(p)
         else:
             target = os.path.abspath(os.path.expanduser(os.path.join(base, p)))
-        if not self.open_access and not target.startswith(self._BASE_DIR):
-            return None, {"error": "Sandboxed file access violation (open LIBRARY_OPEN_ACCESS to disable sandbox)"}
+
+        # Resolve symlinks before checking containment. A string-prefix check
+        # accepts sibling paths and links that escape the project root.
+        target = os.path.realpath(target)
+        if not self.open_access:
+            root = os.path.realpath(self._BASE_DIR)
+            try:
+                inside_root = os.path.normcase(os.path.commonpath([root, target])) == os.path.normcase(root)
+            except ValueError:
+                inside_root = False  # different drives on Windows
+            if not inside_root:
+                return None, {"error": "Sandboxed file access violation (set LIBRARY_OPEN_ACCESS=1 to allow paths outside the project)"}
         return target, None
 
     def execute(self, panel_id: str, action: str, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -110,6 +120,21 @@ class ToolGateway:
             return {"error": "Unauthorized", "code": 403, "panel_id": panel_id, "action": action}
         if os.environ.get("LIBRARY_DEBUG") and self.open_access and action not in allowed and "*" not in allowed:
             print(f" [Gateway] open-access: allowing '{action}' for panel '{panel_id}'")
+
+        # Python and shell subprocesses run with the current user's OS
+        # privileges; a subprocess is not a security sandbox. Require a clear
+        # opt-in so installing The Library does not silently enable execution.
+        execution_opt_in = {
+            "code_execute": "LIBRARY_ALLOW_CODE_EXECUTION",
+            "terminal_execute": "LIBRARY_ALLOW_TERMINAL_EXECUTION",
+        }.get(action)
+        if execution_opt_in and os.environ.get(execution_opt_in, "0").strip().lower() not in ("1", "true", "yes", "on"):
+            return {
+                "error": f"{action} is disabled by default because it runs with the current user's privileges. "
+                         f"Set {execution_opt_in}=1 only for a trusted local deployment.",
+                "code": 403,
+                "action": action,
+            }
 
         # 2. Route to specific execution logic
         try:
@@ -189,9 +214,24 @@ class ToolGateway:
             return {"status": "error", "module": name, "error": f"{type(e).__name__}: {e}"}
 
     def _do_gateway_config(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Get or set gateway configuration (open_access) at runtime."""
+        """Read access mode or disable it for this process.
+
+        Re-enabling broad filesystem access at runtime would bypass the startup
+        configuration boundary; set LIBRARY_OPEN_ACCESS=1 and restart instead.
+        """
         if "open_access" in params:
-            self.open_access = bool(params["open_access"])
+            requested = params["open_access"]
+            requested_enabled = (
+                requested is True or
+                (isinstance(requested, str) and requested.strip().lower() in ("1", "true", "yes", "on"))
+            )
+            if requested_enabled and not self.open_access:
+                return {
+                    "status": "error",
+                    "error": "Open access cannot be enabled at runtime. Set LIBRARY_OPEN_ACCESS=1 before startup.",
+                    "open_access": False,
+                }
+            self.open_access = requested_enabled
         return {"status": "success", "open_access": self.open_access}
 
     def _do_crypto_price(self, params: Dict[str, Any]) -> Dict[str, Any]:

@@ -19,16 +19,17 @@ class TheLibrary:
     The agent IS the Library. Its fundamental job is to create and complete
     Library Entries, coordinating decoupled panels via a dynamic router loop.
     """
-    def __init__(self, base_dir: str = "/home/josh/library_project"):
-        self.base_dir = base_dir
+    def __init__(self, base_dir: Optional[str] = None):
+        configured_home = base_dir or os.environ.get("LIBRARY_HOME")
+        self.base_dir = os.path.abspath(configured_home or os.path.dirname(os.path.abspath(__file__)))
         
         # 1. Open Memory Core (Markdown-backed)
-        self.memory = TheLibraryMemory(storage_dir=os.path.join(base_dir, "library"))
+        self.memory = TheLibraryMemory(storage_dir=os.path.join(self.base_dir, "library"))
         
         # 2. Infrastructure & Model Discovery
         self.model_registry = ModelRegistry()
         self.gateway = ToolGateway()
-        self.lora_manager = LoRAManager()
+        self.lora_manager = LoRAManager(base_dir=self.base_dir)
         
         # 3. Decoupled Panel System (can be modified and added at runtime)
         self.panel_registry = PanelRegistry(self.model_registry, self.gateway, memory=self.memory)

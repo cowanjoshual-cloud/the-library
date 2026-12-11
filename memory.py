@@ -298,7 +298,7 @@ class LibraryEntry:
         lines.append(f"| **Tags** | {tags_str} |")
         if self.links:
             links_str = ", ".join(
-                f"[{link}](file:///home/josh/library_project/library/entries/{link}.md)"
+                f"[{link}]({link}.md)"
                 for link in self.links
             )
         else:
@@ -380,15 +380,16 @@ class LibraryEntry:
             for link in self.links:
                 lines.append(
                     f"  - Linked to folio: "
-                    f"[{link}](file:///home/josh/library_project/library/entries/{link}.md)"
+                    f"[{link}]({link}.md)"
                 )
         else:
             lines.append("- *Entry stands as a primary root node in the current session graph.*")
 
         return "\n".join(lines)
 
-    def save(self, base_dir: str = "/home/josh/library_project/library/entries") -> str:
+    def save(self, base_dir: Optional[str] = None) -> str:
         """Atomically persists the human-readable Markdown file to disk."""
+        base_dir = base_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "library", "entries")
         os.makedirs(base_dir, exist_ok=True)
         path = os.path.join(base_dir, f"{self.id}.md")
         tmp_path = path + ".tmp"
@@ -513,14 +514,14 @@ class TheLibraryMemory:
 
     def __init__(
         self,
-        storage_dir: str = "/home/josh/library_project/library",
+        storage_dir: Optional[str] = None,
         half_life_hours: float = 48.0,
     ):
-        self.storage_dir = storage_dir
-        self.entries_dir = os.path.join(storage_dir, "entries")
-        self.knowledge_dir = os.path.join(storage_dir, "knowledge")
-        self.archive_dir = os.path.join(storage_dir, "archive")
-        self.graph_state_path = os.path.join(storage_dir, "graph_state.json")
+        self.storage_dir = os.path.abspath(storage_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "library"))
+        self.entries_dir = os.path.join(self.storage_dir, "entries")
+        self.knowledge_dir = os.path.join(self.storage_dir, "knowledge")
+        self.archive_dir = os.path.join(self.storage_dir, "archive")
+        self.graph_state_path = os.path.join(self.storage_dir, "graph_state.json")
 
         self.HALF_LIFE_HOURS = half_life_hours
 
