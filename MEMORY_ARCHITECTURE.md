@@ -16,9 +16,9 @@ Project and Library data are persistent base knowledge. Other locations can be i
 
 ## Stateless model steps
 
-Each model operation is a fresh, single-turn request with a new message payload and no reused chat/session identifier. Router reflection, prompt optimization, panel-level synthesis, and final synthesis are separate requests. The application may keep a user conversation session for history, but it does not keep a model conversation open.
+Every model operation is a new session boundary and a fresh, single-turn request: one request message is constructed, no prior model transcript or session identifier is reused, and only the response plus saved state survives. Router reflection, prompt optimization, panel-level synthesis, final synthesis, and background knowledge compilation are separate calls. The application may retain a user's conversation history, but a model step never continues that history as an open model conversation.
 
-Every request is prepared for its current room: compact identity, current location, next need, a short summary of recent results, and only the best-matching memory and document evidence. The router limits recent step context; the optimizer builds a target-specific handoff from a few ranked passages. It does not attach the complete folio, full repository, or full guide to each model call. If the local model is unavailable, deterministic routing and panel fallbacks keep the Library usable.
+Before each model step, The Library writes its current working state and reloads Soul for that room, then reads the state needed for the next action. The request gets a compact identity, current location, next need, a short summary of recent results, and only the best-matching memory and document evidence. The router limits recent step context; the optimizer builds a target-specific handoff from a few ranked passages. Background compilation carries forward a compact prior article plus a bounded batch of recent records. It does not attach the complete folio, full repository, or full guide to each model call. If the local model is unavailable, deterministic routing and panel fallbacks keep the Library usable.
 
 ## Request lifecycle and ordering
 
