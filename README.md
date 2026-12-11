@@ -123,6 +123,8 @@ The gateway and self-modifier are open by default. Project-only behavior is an e
 
 The GUI binds to 127.0.0.1:8765 by default. Set LIBRARY_GUI_HOST=0.0.0.0 only when you intend to expose it through your network and have arranged access controls.
 
+Python and shell commands run with the host user's privileges. Their gateway switches inherit the current open access mode unless explicitly set. Switching open access off at runtime requires a restart to restore it. These controls do not isolate self-modifying code. Keep the unauthenticated GUI private.
+
 ### Memory and document sources
 
 Every request opens and saves its JSON and Markdown folio before retrieval. Router decisions, Soul transitions, prompt preparation, dispatches, and panel results are checkpointed. The next transition reads the saved folio, relevant episodic memory, and ranked document chunks. Background maintenance refreshes changed files and compiles linked knowledge articles.
@@ -146,6 +148,8 @@ Additional roots are saved in library/document_sources.json. SQLite FTS5 is used
 | LIBRARY_GUI_HOST | 127.0.0.1 | GUI bind address. |
 | LIBRARY_OPEN_ACCESS | 1 | Set to 0 to opt into project-only gateway behavior. |
 | LIBRARY_ALLOW_OUTSIDE_PROJECT | 1 | Set to 0 to opt into project-only self-modification. |
+| LIBRARY_ALLOW_CODE_EXECUTION | Inherit open access | Set to 0 to disable gateway Python execution or 1 to enable it. |
+| LIBRARY_ALLOW_TERMINAL_EXECUTION | Inherit open access | Set to 0 to disable gateway shell execution or 1 to enable it. |
 | LIBRARY_DOCUMENT_ROOTS | empty | Path-separated additional persistent document roots. |
 | LIBRARY_RAG_MAX_FILE_BYTES | 8 MiB | Maximum source file size indexed by document RAG. |
 

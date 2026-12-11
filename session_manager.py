@@ -57,12 +57,15 @@ class SessionManager:
     def __init__(self, memory_web: TheLibraryMemory):
         self.memory = memory_web
         self.sessions: Dict[str, Session] = {} # ID -> Session
-        self.base_path = os.path.join(os.path.dirname(os.path.abspath(memory_web.storage_dir)), "sessions")
+        project_home = os.path.dirname(os.path.abspath(memory_web.storage_dir))
+        self.base_path = os.path.join(project_home, "sessions")
         os.makedirs(self.base_path, exist_ok=True)
 
     @staticmethod
     def _safe_stem(name: str) -> str:
-        label = re.sub(r"[^A-Za-z0-9._-]+", "_", (name or "session")).strip("._-")[:64] or "session"
+        """Create a stable, filesystem-safe stem without path separators."""
+        label = re.sub(r"[^A-Za-z0-9._-]+", "_", (name or "session")).strip("._-")[:64]
+        label = label or "session"
         digest = hashlib.sha256((name or "session").encode("utf-8")).hexdigest()[:10]
         return f"{label}_{digest}"
 
@@ -75,7 +78,8 @@ class SessionManager:
         session = self.sessions.get(session_id)
         if session:
             # 1. Save JSON safely via atomic write
-            json_filename = f"{self._safe_stem(session.name)}.json"
+            stem = self._safe_stem(session.name)
+            json_filename = f"{stem}.json"
             json_path = os.path.join(self.base_path, json_filename)
             tmp_json_path = json_path + ".tmp"
             with open(tmp_json_path, 'w', encoding='utf-8') as f:
@@ -83,7 +87,7 @@ class SessionManager:
             os.replace(tmp_json_path, json_path)
 
             # 2. Save Human-Readable Markdown
-            md_filename = f"{self._safe_stem(session.name)}.md"
+            md_filename = f"{stem}.md"
             md_path = os.path.join(self.base_path, md_filename)
             tmp_md_path = md_path + ".tmp"
             with open(tmp_md_path, 'w', encoding='utf-8') as f:
@@ -94,10 +98,18 @@ class SessionManager:
         return None
 
     def load_session(self, name: str) -> Optional[Session]:
-        safe_path = os.path.join(self.base_path, f"{self._safe_stem(name)}.json")
-        legacy_path = os.path.join(self.base_path, f"{name.replace(' ', '_')}.json")
-        path = safe_path if os.path.exists(safe_path) else legacy_path
-        if os.path.exists(path):
+        filename = f"{self._safe_stem(name)}.json"
+        path = os.path.join(self.base_path, filename)
+        if not os.path.exists(path):
+            legacy_name = f"{name.replace(' ', '_')}.json"
+            legacy_path = os.path.realpath(os.path.join(self.base_path, legacy_name))
+            root = os.path.realpath(self.base_path)
+            try:
+                if os.path.commonpath([root, legacy_path]) == root:
+                    path = legacy_path
+            except ValueError:
+                pass
+        if os.path.isfile(path) and not os.path.islink(path):
             try:
                 with open(path, 'r', encoding='utf-8') as f:
                     data = json.load(f)
