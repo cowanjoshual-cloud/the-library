@@ -153,7 +153,7 @@ class LibraryEntry:
         self.title = title or self._generate_title(user_prompt)
         self.recalled_context: List[Dict[str, Any]] = []
         self.working_context: Dict[str, Any] = {}
-        self.steps: List[LibraryStep] =
+        self.steps: List[LibraryStep] = []
         self.synthesis: Optional[str] = None
         self.links: List[str] = []
         self.tags: List[str] = []

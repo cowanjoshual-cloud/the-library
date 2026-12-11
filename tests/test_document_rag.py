@@ -6,8 +6,7 @@ def test_index_search_and_update_with_provenance(tmp_path):
     project.mkdir()
     storage = project / "library"
     source = project / "notes.md"
-    source.write_text("# Orchard
-The silver orchard contains pears and apples.", encoding="utf-8")
+    source.write_text("# Orchard\nThe silver orchard contains pears and apples.", encoding="utf-8")
 
     rag = DocumentRAG(str(project), str(storage))
     result = rag.refresh()
@@ -19,8 +18,8 @@ The silver orchard contains pears and apples.", encoding="utf-8")
     assert "silver orchard" in hits[0]["text"].lower()
     assert "chunk_index" in hits[0]
 
-    source.write_text("# Orchard
-The blue orchard contains cherries.", encoding="utf-8")
+    source.write_text("# Orchard\nThe blue orchard contains cherries.", encoding="utf-8")
+    rag.refresh()
     hits = rag.search("blue orchard cherries")
     assert hits and "cherries" in hits[0]["text"].lower()
     assert not rag.search("silver orchard pears")
