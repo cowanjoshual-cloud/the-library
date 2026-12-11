@@ -308,6 +308,7 @@ class DocumentRAG:
         tokens = list(dict.fromkeys(re.findall(r"[\w]{2,}", (query or "").lower())))[:24]
         if not tokens:
             return []
+        minimum_matches = 1 if len(tokens) == 1 else 2
         # Validate indexed files at a bounded interval; the background worker
         # refreshes full roots after each completed prompt.
         interval = max(1.0, float(os.environ.get("LIBRARY_RAG_VALIDATE_INTERVAL_SEC", "60")))
@@ -331,7 +332,11 @@ class DocumentRAG:
                     rows = db.execute("""SELECT c.path,c.ordinal,c.title,c.body,bm25(chunks_fts,4.0,1.0) AS rank
                         FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid
                         WHERE chunks_fts MATCH ? ORDER BY rank LIMIT ?""",
-                        (match, max(1, min(int(top_k), 50)))).fetchall()
+                        (match, max(50, min(500, int(top_k) * 10)))).fetchall()
+                    rows = [
+                        r for r in rows
+                        if len(set(tokens) & set(re.findall(r"[\w]{2,}", (r["title"] + " " + r["body"]).lower()))) >= minimum_matches
+                    ][:max(1, min(int(top_k), 50))]
                     return [{"source": r["path"], "path": r["path"], "title": r["title"],
                              "chunk_index": r["ordinal"], "content": r["body"], "text": r["body"],
                              "score": round(-float(r["rank"]), 6)} for r in rows]
@@ -344,7 +349,10 @@ class DocumentRAG:
                 body = row["body"].lower()
                 score = sum(body.count(t) * (1.0 + len(t) / 12.0) for t in tokens)
                 candidates[(row["path"], row["ordinal"])] = (score, row["title"], row["body"])
-            ranked = sorted(candidates.items(), key=lambda item: item[1][0], reverse=True)[:max(1, min(int(top_k), 50))]
+            ranked = [
+                item for item in sorted(candidates.items(), key=lambda item: item[1][0], reverse=True)
+                if len(set(tokens) & set(re.findall(r"[\w]{2,}", (item[1][1] + " " + item[1][2]).lower()))) >= minimum_matches
+            ][:max(1, min(int(top_k), 50))]
             return [{"source": key[0], "path": key[0], "chunk_index": key[1],
                      "title": val[1], "content": val[2], "text": val[2], "score": round(val[0], 6)}
                     for key, val in ranked]
