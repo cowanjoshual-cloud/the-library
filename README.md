@@ -143,7 +143,7 @@ python3 main.py
 LIBRARY_ALLOW_OUTSIDE_PROJECT=1 python3 main.py
 ```
 
-### Open Access Toggle (Runtime)
+### Open Access (Startup)
 The `ToolGateway` exposes an `open_access` mode for external callers (disabled by default). It cannot be enabled from a panel at runtime; set the environment variable before starting.
 ```bash
 LIBRARY_OPEN_ACCESS=1 python3 main.py
@@ -156,8 +156,8 @@ LIBRARY_OPEN_ACCESS=1 python3 main.py
 | `LIBRARY_HOME` | Project directory | Runtime memory, sessions, and LoRA data directory |
 | `LIBRARY_ALLOW_CODE_EXECUTION` | `0` | Allow arbitrary Python subprocess execution |
 | `LIBRARY_ALLOW_TERMINAL_EXECUTION` | `0` | Allow arbitrary shell subprocess execution |
-| `LIBRARY_ALLOW_OUTSIDE_PROJECT` | `0` | Allow self-modifier/terminal outside project |
-| `LIBRARY_OPEN_ACCESS` | `0` | Enable unauthenticated gateway access |
+| `LIBRARY_ALLOW_OUTSIDE_PROJECT` | `0` | Allow self-modifier access outside the project |
+| `LIBRARY_OPEN_ACCESS` | `0` | Allow panel file actions outside the project directory |
 
 ### Runtime Data (Gitignored)
 
