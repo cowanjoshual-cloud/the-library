@@ -154,6 +154,9 @@ class DynamicRouter:
 
         while current_bounce < max_bounces:
             current_bounce += 1
+            # The router is a room too: reload identity/location and checkpoint
+            # its compact state before every fresh routing-model request.
+            update_soul("router", user_prompt)
             print(f" [AutonomousRouter] Bounce {current_bounce}/{max_bounces}: Reflecting on entry state...")
 
             decision = self._reflect_and_decide(
@@ -341,7 +344,11 @@ class DynamicRouter:
         # ls listing) pass through untouched.
         raw_final = final_answer
         if self._needs_synthesis(entry, final_answer):
-            composed = self._synthesize(user_prompt, entry.steps, entry.recalled_context)
+            synthesis_soul = update_soul("final_synthesis", user_prompt)
+            composed = self._synthesize(
+                user_prompt, entry.steps, entry.recalled_context,
+                soul_context=synthesis_soul.get("soul_context", "")
+            )
             if composed:
                 final_answer = composed
 
@@ -886,7 +893,11 @@ class DynamicRouter:
                 return f"Based on recalled Library memory for \"{query}\":\n" + "\n".join(notes)
         return f"Processed '{query}' in The Library (no external model or panel output was needed)."
 
-    def _synthesize(self, user_prompt: str, steps, recalled_context: Optional[List[Dict[str, Any]]] = None) -> Optional[str]:
+    def _synthesize(
+        self, user_prompt: str, steps,
+        recalled_context: Optional[List[Dict[str, Any]]] = None,
+        soul_context: str = ""
+    ) -> Optional[str]:
         """Compose a clean final answer from panel evidence and recalled memory using
         the synthesis model (role 'synthesis'). Returns None on failure so the
         caller keeps the raw answer."""
@@ -915,6 +926,7 @@ class DynamicRouter:
             "evidence below (and recalled library memory if provided). Do not mention panels, "
             "routers, tools, or that you are an AI assistant. Keep it concise. If the evidence "
             "is insufficient, say so plainly and suggest the best next step.\n\n"
+            f"Library Soul and current location:\n{soul_context[:900] or '(not loaded)'}\n\n"
             f"Request: {user_prompt}\n\nEvidence:\n{ev}\n\nFinal answer:"
         )
         body = {
