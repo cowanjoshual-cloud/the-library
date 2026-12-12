@@ -167,31 +167,22 @@ Additional roots are saved in library/document_sources.json. SQLite FTS5 is used
 The Soul panel reloads the Library identity and self-editing guide at every transition, while each model call receives only a compact location/task state and a few ranked evidence passages. The full codebase and guide are searchable without being dumped into every prompt.
 ---
 
-## 📊 Offline Retrieval Evaluation
+## 📊 Offline Memory Diagnostics
 
-Validate memory recall quality without any LLM calls:
+These diagnostics make retrieval behavior visible without calling a model. They are small engineering checks, not general memory benchmarks.
 
 ```bash
-# Run 50-case eval (targets: relevant@5 >= 48/50, duplicate_pairs < 0.5, unique >= 2.6)
-python3 retrieval_eval.py --limit 50
+# Title lookup diagnostic over saved folios
+python3 retrieval_eval.py --limit 20 --top-k 5
 
-# Quick 20-case smoke test
-python3 retrieval_eval.py --limit 20
+# Paired current-vs-archived command retrieval
+python3 decision_eval.py --top-k 1
+python3 decision_eval.py --top-k 4
 ```
 
-Outputs JSON with per-case detail and a summary:
-```json
-{
-  "summary": {
-    "cases": 50,
-    "relevant_at_k": 50,
-    "duplicate_pairs_avg": 0.06,
-    "unique_avg": 2.68,
-    "top_k": 5,
-    "depth": 1
-  }
-}
-```
+`retrieval_eval.py` measures title lookup only; it does not score answer correctness. `decision_eval.py` uses four synthetic counterfactual pairs and reports source rank, fact recovery, archived-command exposure, and an exact-command replay proxy. The proxy is not an LLM reasoning, command execution, or task-success score.
+
+Observed on the P920 with the current code: for 8 variants, the current source ranked first in all cases at both top-k 1 and top-k 4. At top-k 4, the older source ranked second in all 8 cases; the replay proxy therefore flags every wider context as ambiguous. This is a useful stale-evidence signal, not evidence that a model would choose the old command. The fixture is deliberately small and cannot support broad performance claims; the P920 model gateway must be connected before model decision quality can be measured.
 
 ---
 
