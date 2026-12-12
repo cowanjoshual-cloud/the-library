@@ -11,7 +11,7 @@ Project and Library data are persistent base knowledge. Other locations can be i
 - **Working state:** current folio, last step, current panel, next need, and retrieved context. Soul reloads the versioned identity and self-editing guide each transition and writes a current snapshot plus a per-folio journal.
 - **Episodic records:** every request is stored as an atomic JSON sidecar and readable Markdown folio. The folio is created before retrieval and updated after router decisions, prompt preparation, dispatches, panel results, and completion. These records are the evidence ledger and remain the durable source record.
 - **Typed memory ledger:** `library/memory_records.jsonl` stores provenance-linked facts, preferences, project state, decisions, goals, and procedures as append-only lifecycle events. A proposal remains a candidate until confirmed. Superseding or retracting a claim changes normal recall but preserves its source references and history. The ledger projection can be rebuilt by replaying its events.
-- **Associative memory:** the time-aware graph links episodic records and compiled nodes. Recall ranks evidence and follows weighted associations while preserving folio IDs.
+- **Associative memory:** a legacy weighted graph links episodic records and compiled nodes. Ordinary recall is query-led, read-only, and does not traverse this graph. New edges are not inferred from broad topic tags because the schema has no relation type or evidence span; explicit traversal of existing legacy edges is experimental. Graph associations are not facts or evidence.
 - **Compiled knowledge:** the Librarian periodically synthesizes linked folios into reusable articles. It asks the configured model to distinguish records, inference, disagreement, and open questions; source folio references remain attached. A deterministic, source-rich article remains as a fallback.
 - **Document retrieval:** an incremental SQLite index stores source paths, chunk ordinals, titles, and text. FTS5 is used when available, with a lexical fallback. Search results keep source provenance.
 
@@ -24,9 +24,9 @@ Before each model step, The Library writes its current working state and reloads
 ## Request lifecycle and ordering
 
 1. Open the folio and atomically save its Markdown and JSON snapshot.
-2. Read relevant episodic graph records and document chunks.
+2. Search relevant episodic folios and document chunks by query evidence.
 3. Ask the router to select the next panel with a fresh single-turn model request, then write the routing decision.
-4. Reload Soul at the next location, write its state, then retrieve relevant graph and document context for that transition.
+4. Reload Soul at the next location, write its state, then retrieve relevant folio and document context for that transition.
 5. Save the optimized prompt and panel dispatch before invoking the panel.
 6. Save the panel result before the next router call reads memory.
 7. Finalize the folio, update the user conversation session, and queue background source refresh and knowledge compilation.
@@ -35,9 +35,9 @@ The checkpoint callback follows **write, then read**: persist the in-progress fo
 
 ## Recall and checkpoint behavior
 
-Each new folio has a timestamp, a bounded prompt slug and a random suffix. The router saves JSON and Markdown snapshots during execution. It publishes the completed node to the graph once. A restart leaves unfinished Markdown folios on disk and skips them when discovering new graph nodes.
+Each new folio has a timestamp, a bounded prompt slug and a random suffix. The router saves JSON and Markdown snapshots during execution. It publishes the completed node to the memory index once. A restart leaves unfinished Markdown folios on disk and skips them during completed-folio indexing.
 
-Location transitions query the next need. The graph and document index exclude the current folio before selecting evidence. Checkpoint and optimizer lookups do not train the graph. Reinforcing lookups strengthen only returned records after deduplication and limiting. The final evidence budget is 2,500 characters with up to three recalled snippets followed by worker results, newest first. Routing and identity records stay in the trace.
+Location transitions query the next need. The graph and document index exclude the current folio before selecting evidence. Checkpoint and optimizer lookups are read-only. Relevance is the main ranking signal; access frequency and accumulated graph activation cannot promote unrelated records. Exact duplicate node IDs may be removed, but similar titles do not erase distinct dated episodes. Explicit experimental reinforcement remains available. The final evidence budget is 2,500 characters with up to three recalled snippets followed by worker results, newest first. Routing and identity records stay in the trace.
 
 ## Source management
 
@@ -53,12 +53,12 @@ Open gateway and self-modification behavior are enabled by default. The Library 
 
 ## Recovery and evolution
 
-Markdown folios and JSON snapshots provide human-readable and resumable records. Graph state and the SQLite index can be rebuilt from source files. Soul text and the self-editing guide are ordinary versioned files loaded at runtime, so edits apply on the next transition. Backups, compile checks, module reloads, and Git snapshots remain available through the self-modifier machinery.
+Markdown folios and JSON snapshots provide human-readable and resumable records. Graph state and the SQLite index can be rebuilt from source files. Archived folios remain indexed and searchable after restart; pruning moves them to a lower storage tier rather than removing them from retrieval. Soul text and the self-editing guide are ordinary versioned files loaded at runtime, so edits apply on the next transition. Backups, compile checks, module reloads, and Git snapshots remain available through the self-modifier machinery.
 
 Update this document, LIBRARIAN_SOUL.md, LIBRARIAN_SELF_GUIDE.md, tests, and source-management documentation together when behavior changes.
 
 ## Typed memory lifecycle (initial implementation)
 
-The Memory panel can propose a typed record only when it has at least one source reference. New records start as candidates, so unreviewed extractions do not enter ordinary recall. Confirmation promotes a candidate. Supersession appends a replacement and marks the earlier record as superseded; an `as_of` query can still retrieve the earlier value during its validity period. Retraction removes a record from ordinary recall without deleting its history.
+The Memory panel can propose a typed record only when it has at least one source reference. New records start as candidates, so unreviewed claims do not enter active recall. Confirmation promotes a candidate. Supersession appends a replacement and marks the earlier record as superseded; an `as_of` query can retrieve the earlier value during its validity period. Retraction removes a record from ordinary recall without deleting its event history. Optional `claim_key` slots make conflicts explicit: a second active claim with the same key and an overlapping validity window cannot be confirmed until the existing claim is superseded or the key is changed. Keys are user- or agent-supplied; no slot is guessed from free text.
 
-Normal `recall` and `answer` include active typed memories alongside folios and document passages. Records carry their source references, type, confidence, tags, and optional validity bounds. Typed claims currently use local lexical matching. `memory_feedback` records explicit helpful/unhelpful outcomes against the folio or task that used a memory. A Beta-smoothed utility score has a small bounded ranking effect, so repetition alone cannot make a memory appear useful. Semantic embeddings, causal/action graphs, and a dedicated cross-session evaluation set remain future work. Open host access and existing gateway capabilities are unchanged.
+Memory-panel search and answer actions combine active typed claims, episodic folios, and document passages. Records carry source references, type, confidence, tags, optional validity bounds, and optional explicit claim keys. Typed claims currently use local lexical matching. `memory_feedback` records explicit helpful/unhelpful judgments against the folio or task that used a claim. Its Beta-smoothed utility score has a small bounded effect on typed-claim ranking; repeated retrieval alone is not counted as evidence of usefulness. Automatic claim extraction, validated procedures and intentions, hybrid embedding retrieval, and a paired cross-session task benchmark remain future work. Open host access and gateway capabilities are unchanged.

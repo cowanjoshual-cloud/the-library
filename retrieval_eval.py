@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Offline retrieval eval for The Library's memory.
 
-Samples real folios, queries each one's title, and reports whether the folio
-(and its linked folios) comes back in the top-k, plus how much of the result
-is near-duplicate noise. No LLM calls and no graph mutations.
+Samples real folios and queries their titles. Exact source hits are reported
+separately from exact normalized-title-family hits, because repeated titles can
+identify more than one distinct dated episode. This remains a title lookup
+diagnostic, not a semantic-relevance, answer-accuracy, or task-utility benchmark.
 """
 from __future__ import annotations
 
@@ -14,9 +15,7 @@ import json
 import os
 import re
 import sys
-from difflib import SequenceMatcher
-
-DEFAULT_STORAGE = "/home/josh/library_project/library"
+DEFAULT_STORAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "library")
 ENTRY_RE = re.compile(r"(entry_\d+_[^)\s]*?\.md)")
 
 
@@ -38,23 +37,20 @@ def norm_title(title: str) -> str:
     return " ".join(words[:8])
 
 
-def similar(a: str, b: str) -> bool:
-    return SequenceMatcher(None, norm_title(a), norm_title(b)).ratio() >= 0.8
-
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--storage", default=DEFAULT_STORAGE)
     ap.add_argument("--limit", type=int, default=20)
     ap.add_argument("--top-k", type=int, default=5)
-    ap.add_argument("--depth", type=int, default=1)
+    ap.add_argument("--depth", type=int, default=0)
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
 
     from memory import TheLibraryMemory
 
     entries = []
-    for sub in ("entries", "knowledge"):
+    for sub in ("entries", "knowledge", "archive"):
         d = os.path.join(args.storage, sub)
         if os.path.isdir(d):
             for name in sorted(os.listdir(d)):
@@ -72,6 +68,10 @@ def main() -> int:
     with contextlib.redirect_stdout(buf):
         mem = TheLibraryMemory(storage_dir=args.storage)
 
+    titles_by_family = {}
+    for entry in entries:
+        titles_by_family.setdefault(norm_title(entry["title"]), set()).add(entry["entry_id"])
+
     results = []
     for case in sample:
         try:
@@ -85,26 +85,18 @@ def main() -> int:
         ids = [h.get("entry_id") for h in hits]
         titles = [h.get("title", "") for h in hits]
         rank = ids.index(case["entry_id"]) + 1 if case["entry_id"] in ids else None
-        represented = any(
-            h.get("entry_id") == case["entry_id"]
-            or similar(h.get("title", ""), case["title"])
-            for h in hits
-        )
+        family_ids = titles_by_family.get(norm_title(case["title"]), {case["entry_id"]})
+        family_hit = any(h.get("entry_id") in family_ids for h in hits)
         linked_hits = len(set(ids) & set(case["linked"]))
-        duplicates = 0
-        for i in range(len(titles)):
-            for j in range(i + 1, len(titles)):
-                if similar(titles[i], titles[j]):
-                    duplicates += 1
         results.append(
             {
                 "query": case["title"][:200],
                 "source": case["entry_id"],
                 "source_rank": rank,
-                "represented": represented,
+                "title_family_size": len(family_ids),
+                "title_family_hit": family_hit,
                 "linked": len(case["linked"]),
                 "linked_hits": linked_hits,
-                "duplicate_pairs": duplicates,
                 "unique": len({norm_title(t) for t in titles}),
                 "returned": ids,
             }
@@ -115,9 +107,17 @@ def main() -> int:
         "cases": n,
         "source_at_1": sum(1 for r in results if r["source_rank"] == 1),
         "source_at_k": sum(1 for r in results if r["source_rank"] is not None),
-        "relevant_at_k": sum(1 for r in results if r["represented"]),
+        "unambiguous_source_at_1": sum(
+            1 for r in results if r["title_family_size"] == 1 and r["source_rank"] == 1
+        ),
+        "exact_title_family_at_k": sum(1 for r in results if r["title_family_hit"]),
+        "unambiguous_sources": sum(1 for r in results if r["title_family_size"] == 1),
+        "ambiguous_sources": sum(1 for r in results if r["title_family_size"] > 1),
+        "unambiguous_source_at_k": sum(
+            1 for r in results if r["title_family_size"] == 1 and r["source_rank"] is not None
+        ),
+        "metric_note": "title lookup only; does not measure answer correctness or task utility",
         "linked_hits_avg": round(sum(r["linked_hits"] for r in results) / n, 2),
-        "duplicate_pairs_avg": round(sum(r["duplicate_pairs"] for r in results) / n, 2),
         "unique_avg": round(sum(r["unique"] for r in results) / n, 2),
         "top_k": args.top_k,
         "depth": args.depth,

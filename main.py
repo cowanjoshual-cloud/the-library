@@ -140,7 +140,7 @@ class TheLibrary:
         entry.save(self.memory.entries_dir)
 
         # Step 3: Read graph and indexed-document context after the initial write.
-        recalled_nodes = self.memory.recall(user_input, depth=2, exclude_entry_id=entry.id)
+        recalled_nodes = self.memory.recall(user_input, depth=0, reinforce=False, exclude_entry_id=entry.id)
         document_context = self.document_rag.search(user_input, top_k=3, exclude_entry_id=entry.id)
         print(f" [Library] Recalled {len(recalled_nodes)} memory node(s) and {len(document_context)} document passage(s).")
         if recalled_nodes:
@@ -157,7 +157,7 @@ class TheLibrary:
             query = user_input
             if event.startswith("soul_location:") and active_entry.steps:
                 query = str(active_entry.steps[-1].input_data.get("next_need") or user_input)
-            memories = self.memory.recall(query, depth=1, top_k=4, reinforce=False,
+            memories = self.memory.recall(query, depth=0, top_k=4, reinforce=False,
                                           exclude_entry_id=active_entry.id)
             documents = self.document_rag.search(query, top_k=3, exclude_entry_id=active_entry.id)
             context_data = {"memory_context": memories, "document_context": documents, "event": event}
@@ -274,7 +274,7 @@ class TheLibrary:
                     print(f" - Master Knowledge Articles: {status.get('consolidated_knowledge_articles')}")
                     print(f" - LoRA Datasets Prepared   : {status.get('lora_datasets_prepared')}")
                     print(f" - Training Scripts Ready   : {status.get('lora_training_scripts')}")
-                    print(f" - Hebbian Edges            : {nw.get('reinforced_hebbian_edges', 0)}")
+                    print(f" - Legacy Graph Edges        : {nw.get('reinforced_hebbian_edges', 0)} (not used in ordinary recall)")
                     print(f" - Avg Activation Strength  : {nw.get('average_activation_strength', 0):.3f}")
                     print(f" - Cold Prune Candidates    : {nw.get('cold_prune_candidates', 0)}")
                     print(f" - Archived Folios          : {nw.get('archived_folios', 0)}")
@@ -299,7 +299,7 @@ class TheLibrary:
                     continue
                 elif user_msg == "/graph":
                     edges = self.get_graph_edges()
-                    print(f"\n  Hebbian Graph: {len(edges)} active edges")
+                    print(f"\n  Legacy graph: {len(edges)} edges (experimental; not used by ordinary recall)")
                     for e in sorted(edges, key=lambda x: x['weight'], reverse=True)[:10]:
                         print(f"   {e['source'][:30]} <-> {e['target'][:30]}  weight={e['weight']:.2f}")
                     continue
@@ -312,7 +312,7 @@ class TheLibrary:
                     print("  /status          - Full memory & neural network diagnostics")
                     print("  /prune           - Dry-run cold node pruning report")
                     print("  /prune --confirm - Actually archive cold nodes")
-                    print("  /graph           - Show top Hebbian graph edges")
+                    print("  /graph           - Show legacy graph edges (experimental)")
                     print("  /quit            - Exit")
                     print("Or enter any regular inquiry.")
                     continue

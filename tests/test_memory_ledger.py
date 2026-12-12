@@ -92,3 +92,38 @@ def test_feedback_is_provenanced_and_smoothly_updates_utility(tmp_path):
     assert mixed["utility"]["count"] == 2
     assert mixed["utility"]["score"] == 0.5
     assert len(MemoryLedger(str(path)).get(candidate["id"])["feedback_events"]) == 2
+
+
+def test_claim_key_conflicts_require_explicit_supersession(tmp_path):
+    ledger = MemoryLedger(str(tmp_path / "memory_records.jsonl"))
+    first = ledger.propose("The active provider is llama.cpp", source_refs=["folio:one"],
+                           claim_key="provider.active")
+    ledger.confirm(first["id"])
+    conflicting = ledger.propose("The active provider is Ollama", source_refs=["folio:two"],
+                                 claim_key="provider.active")
+    with pytest.raises(ValueError, match="Another active memory"):
+        ledger.confirm(conflicting["id"])
+    replacement = ledger.supersede(first["id"], "The active provider is Ollama",
+                                   source_refs=["folio:two"])
+    assert replacement["claim_key"] == "provider.active"
+    assert ledger.search("active provider")[0]["id"] == replacement["id"]
+
+
+def test_memory_validity_interval_is_checked(tmp_path):
+    ledger = MemoryLedger(str(tmp_path / "memory_records.jsonl"))
+    with pytest.raises(ValueError, match="later than valid_from"):
+        ledger.propose("A dated claim", source_refs=["folio:one"],
+                       valid_from="2026-12-02", valid_until="2026-12-01")
+    with pytest.raises(ValueError, match="ISO-8601"):
+        ledger.propose("A dated claim", source_refs=["folio:one"], valid_from="next Tuesday")
+
+
+def test_claim_key_allows_nonoverlapping_validity_windows(tmp_path):
+    ledger = MemoryLedger(str(tmp_path / "memory_records.jsonl"))
+    current = ledger.propose("The active provider is llama.cpp", source_refs=["folio:one"],
+                             valid_until="2026-12-13", claim_key="provider.active")
+    ledger.confirm(current["id"])
+    future = ledger.propose("The active provider is Ollama", source_refs=["folio:two"],
+                            valid_from="2026-12-13", claim_key="provider.active")
+    confirmed = ledger.confirm(future["id"])
+    assert confirmed["status"] == "active"

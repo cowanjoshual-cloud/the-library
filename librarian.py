@@ -6,7 +6,7 @@ background (or on-demand) and does three things:
 
   1. CONSOLIDATION: Scans episodic folios, clusters them thematically,
      synthesizes permanent Master Knowledge Folios in library/knowledge/,
-     and wires new Hebbian edges between related nodes.
+     and deliberately avoids inferring graph edges from broad tag clusters.
 
   2. LORA PIPELINE: Extracts high-quality (score >= threshold) interaction
      pairs and distills them into:
@@ -123,7 +123,7 @@ class TheLibrarian:
           1. Load and parse all episodic folios
           2. Cluster by inferred domain tags
           3. Synthesize a Master Knowledge Folio per cluster
-          4. Wire new Hebbian edges between related folios in the memory graph
+          4. Avoid inferring graph edges from broad heuristic topic clusters
           5. Update the master index
           6. Reload memory graph to include new knowledge articles
         """
@@ -152,7 +152,7 @@ class TheLibrarian:
                     "folios_count": len(cluster_entries),
                     "path": article_path,
                 })
-                # Wire Hebbian edges between all folios in this cluster
+                # Compatibility hook; does not infer graph links from this cluster.
                 self._wire_cluster_edges(cluster_entries)
 
         master_index_path = self._update_master_index(entries, synthesized_articles)
@@ -171,19 +171,14 @@ class TheLibrarian:
         }
 
     def _wire_cluster_edges(self, cluster_entries: List[Dict[str, Any]]):
+        """Do not infer graph relationships from broad topic clusters.
+
+        The persisted graph has no typed relation or evidence span. A shared
+        heuristic tag is not enough to make two episodes neighbors. Keep this
+        compatibility hook inert until graph edges carry an explicit relation
+        and provenance.
         """
-        Tells the memory graph to wire Hebbian edges between all folios in
-        a thematic cluster. This means next time any one of these is recalled,
-        the others get dragged along via BFS traversal.
-        """
-        if not hasattr(self.memory, "link_nodes"):
-            return
-        entry_ids = [e["id"] for e in cluster_entries]
-        for i in range(len(entry_ids)):
-            for j in range(i + 1, len(entry_ids)):
-                self.memory.link_nodes(entry_ids[i], entry_ids[j], weight=0.5, save=False)
-        if hasattr(self.memory, "save_graph_state"):
-            self.memory.save_graph_state()
+        return
 
     def _load_all_folio_data(self) -> List[Dict[str, Any]]:
         """Parses all markdown folios in library/entries/."""
@@ -398,9 +393,9 @@ class TheLibrarian:
             lines.append("### Core Architectural Principles Extracted\n")
             lines.append("- **Decoupled Panel Isolation:** No single model receives full tool dumps or full context dumps.")
             lines.append("- **Open Markdown Memory:** Every reasoning step and functioning explanation is logged in human-readable Markdown.")
-            lines.append("- **Temporal Neural Trajectories:** Folios are interconnected via Hebbian graph edges that evolve over time.")
-            lines.append("- **Persistent Hebbian Learning:** Edge weights survive restarts via `library/graph_state.json`.")
-            lines.append("- **TF-IDF Fuzzy Recall:** Semantic recall without GPU overhead using in-process token weighting.\n")
+            lines.append("- **Evidence-backed episode archive:** Original folios remain available as the source record.")
+            lines.append("- **Legacy graph state:** Existing weighted edges are persisted, but ordinary recall does not use them and new broad tag-based links are disabled.")
+            lines.append("- **Lexical Folio Retrieval:** In-process TF-IDF token weighting runs without GPU overhead.\n")
 
         elif "ml_training" in topic or "lora" in topic:
             lines.append("### LoRA Training Pipeline Summary\n")

@@ -107,7 +107,7 @@ python3 -m pytest tests/ -q
 Validates:
 - Fresh single-message model calls through routing, optimization, memory and final synthesis with simulated responses
 - Human-readable Markdown step verification
-- Memory graph recall across folios
+- Query-led episodic recall over source folios; legacy graph traversal is opt-in and experimental
 - Dynamic runtime panel addition and modification
 
 ---
@@ -140,14 +140,14 @@ Project and Library data are persistent base sources. The Memory panel manages a
 - index_path: index a file or directory; set add_root=true to keep a directory watched.
 - search_documents: search indexed documents with source paths and chunk references.
 - answer: synthesize a response from episodic memory, typed memories, and document evidence with citations.
-- memory_propose: create a candidate fact, preference, project state, decision, goal, or procedure. It must link to at least one source reference and stays out of normal recall until confirmed.
+- memory_propose: create a candidate fact, preference, project state, decision, goal, or procedure. It must link to at least one source reference and stays out of normal recall until confirmed. An optional explicit `claim_key` groups claims that describe the same state slot.
 - memory_confirm: promote a candidate into active recall.
 - memory_supersede: replace an active claim while preserving its prior value and evidence for historical queries.
 - memory_retract: remove a claim from normal recall while retaining its event history.
 - memory_list / memory_search: inspect the typed ledger, including candidates when requested.
 - memory_feedback: record an explicit helpful/unhelpful judgment linked to the task or folio that used the memory. Its smoothed utility score has only a small bounded effect on ranking.
 
-Typed memory events are stored in library/memory_records.jsonl. Episodic folios remain the source record; typed memories are curated, provenance-linked views. Operations append lifecycle events rather than deleting earlier claims. Normal recall includes active typed memories; candidate memories require explicit inclusion. Superseded claims can be searched with an as_of time through the ledger API. Explicit outcome feedback is retained with provenance; retrieval frequency alone does not count as evidence that a memory was useful.
+Typed memory events are stored in library/memory_records.jsonl when records are created. Episodic folios remain the source record; typed memories are curated, provenance-linked views. Operations append lifecycle events rather than deleting earlier claims. Active claims are included by MemoryPanel search and answer; candidate memories require explicit inclusion. Superseded claims can be searched with an as_of time through the ledger API. Claims sharing an explicit claim_key and overlapping validity windows cannot both be confirmed; update a slot by superseding its active claim. Explicit outcome feedback is retained with provenance; retrieval frequency alone does not count as evidence that a memory was useful. Current retrieval measurements are title lookup diagnostics, not answer-accuracy or task-utility results; see MEMORY_RESEARCH.md.
 
 Additional roots are saved in library/document_sources.json. SQLite FTS5 is used when available, with a lexical fallback otherwise. Search results keep path and chunk provenance.
 
@@ -197,14 +197,14 @@ Outputs JSON with per-case detail and a summary:
 
 ## 🤖 Model Endpoints
 
-The Library expects an OpenAI-compatible/llama.cpp or Ollama endpoint. Point panels at your own models in `config/models.json` or `config/panel_models.json`; model paths are machine-specific, so edit them for your setup.
+The current `ToolGateway` AI completion path uses Ollama `/api/chat` at `http://localhost:11434`. The llama.cpp endpoint below is an example from the author's host, but the current gateway does not connect to that endpoint; a separately configured OpenAI-compatible provider is still needed for that deployment. Point panels at models supported by the active provider in `config/model_roles.json` and `config/panel_models.json`.
 
 | Endpoint | Port | Notes |
 | :--- | :--- | :--- |
-| llama.cpp server | 18435 | OpenAI-compatible `/v1` endpoint; example alias `AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:Q8_0` |
-| Ollama | 11434 | `/api/tags` discovery; falls back to `config/model_roles.json` when unavailable |
+| Ollama | 11434 | Current `ToolGateway` completion and model-discovery endpoint |
+| llama.cpp server | 18435 | Host-specific OpenAI-compatible `/v1` example; not currently wired into `ToolGateway` |
 
-The author's local setup used a llama.cpp server on 18435 with Ollama stopped. Keep any API key outside the repository (environment variable or secret manager).
+Keep any API key outside the repository (environment variable or secret manager). Do not assume an OpenAI-compatible endpoint is usable by The Library until provider integration is configured.
 
 ---
 
@@ -250,7 +250,7 @@ Each interaction creates an open Markdown document (e.g. `library/entries/entry_
 
 1. **Folio Metadata Table**: Entry ID, Created At, Status, Session, Tags, and Linked Folios.
 2. **Initial Inquiry & Entry Objective**: The raw user prompt and agent goal.
-3. **Recalled Memory & Context Trails**: Prior folios and graph nodes traversed.
+3. **Recalled Memory & Context Trails**: Prior folios retrieved by query; optional legacy graph exploration is labeled experimental.
 4. **Execution Narrative: Step-by-Step Functioning**:
    - Every bounce and panel call with timestamps.
    - **How it Functioned**: Detailed explanation of the logic and transformations.

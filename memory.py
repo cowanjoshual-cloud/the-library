@@ -1,16 +1,16 @@
 """
-memory.py — The Library: Time-Aware Neural Memory Web
-======================================================
-This is the core of who the agent IS. The Library's identity, personality,
-learned preferences, and knowledge of the world all live here.
+memory.py — The Library's persistent evidence and memory store
+===============================================================
+Raw folios preserve interaction history; retrieval and curated claims are
+separate layers over that evidence.
 
 Architecture:
-  - Every interaction is an immutable episodic folio (Markdown + JSON)
+  - Every interaction is checkpointed to a Markdown folio and JSON sidecar
   - Folios are nodes in a weighted graph with Hebbian edge reinforcement
-  - Recency decay (configurable half-life) + access frequency = activation score
-  - Graph state is persisted so Hebbian learning survives restarts
-  - Pruning archives cold nodes; consolidation promotes hot clusters to Knowledge
-  - Semantic fuzzy recall using TF-IDF style token weighting (no GPU required)
+  - Query-led lexical ranking; recency is a small tie-break, not a substitute for relevance
+  - Legacy association graph is persisted but not used by ordinary recall
+  - Pruning moves cold folios to searchable archive storage
+  - Lightweight lexical recall using TF-IDF style token weighting (no GPU required)
 """
 
 from __future__ import annotations
@@ -25,7 +25,6 @@ import shutil
 import threading
 import functools
 from collections import Counter
-from difflib import SequenceMatcher
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from memory_ledger import MemoryLedger
@@ -430,15 +429,14 @@ class LibraryEntry:
 
 class _TfIdfIndex:
     """
-    Tiny in-memory TF-IDF index for fuzzy semantic recall without any
-    embedding models. Lightweight enough to run on the CPU alongside
-    heavy GPU models.
+    Tiny in-memory TF-IDF index for lexical recall without embeddings.
+    Lightweight enough to run on the CPU alongside GPU inference.
     """
 
     # Common English stopwords to ignore
     _STOP: Set[str] = {
         "the", "and", "for", "are", "was", "this", "that", "with", "from",
-        "have", "has", "had", "not", "but", "what", "how", "its", "you",
+        "have", "has", "had", "but", "what", "how", "its", "you",
         "your", "they", "their", "which", "when", "will", "been", "were",
         "into", "than", "then", "also", "each", "just", "can", "all",
         "any", "more", "some", "our", "about", "there", "would",
@@ -453,10 +451,18 @@ class _TfIdfIndex:
 
     @staticmethod
     def _tokenize(text: str) -> List[str]:
-        tokens = re.findall(r"\b[a-z][a-z0-9]{2,}\b|\b\d+\b", text.lower())
+        normalized = (text or "").lower().replace("’", "'")
+        normalized = re.sub(
+            r"\b(can|could|do|does|did|is|are|was|were|should|would|must|will)n['`]t\b",
+            r"\1 not", normalized,
+        )
+        tokens = re.findall(r"\b[a-z][a-z0-9]{1,}\b|\b\d+\b", normalized)
         return [t for t in tokens if t not in _TfIdfIndex._STOP]
 
     def index(self, doc_id: str, text: str):
+        # Re-indexing a saved node must replace its old statistics, not count
+        # the same document again on every application restart.
+        self.remove(doc_id)
         tokens = self._tokenize(text)
         if not tokens:
             return
@@ -494,28 +500,24 @@ class _TfIdfIndex:
 # ---------------------------------------------------------------------------
 
 class TheLibraryMemory:
-    """
-    The Time-Aware Neural Memory Web -- the core identity of The Library agent.
+    """Persistent folio index with optional legacy graph exploration.
 
-    This is not just a database. It is a living, evolving graph that:
-      - Retains every interaction as an immutable episodic folio
-      - Decays old memories with exponential half-life (configurable)
-      - Reinforces associations via Hebbian learning ("neurons that fire
-        together, wire together") and *persists* those weights across restarts
-      - Uses TF-IDF semantic similarity for fuzzy recall (no GPU required)
-      - Prunes/archives cold nodes to keep the active graph lightweight
-      - Promotes hot memory clusters to permanent Knowledge Folios
+    Markdown and JSON folios remain the evidence record. A lightweight lexical
+    index retrieves relevant episodes; a separate typed ledger stores curated
+    claims. The persisted association graph is legacy and never ranks ordinary
+    recall. Cold episodes may move to archive storage but remain searchable.
 
     Storage layout:
       library/
-        entries/          <- episodic folios (one .md per interaction)
-        knowledge/        <- consolidated master knowledge articles
-        archive/          <- cold pruned folios (still readable, not active)
-        graph_state.json  <- persisted Hebbian weights + node metadata
+        entries/          <- active Markdown folios and JSON sidecars
+        knowledge/        <- compiled, source-linked articles
+        archive/          <- cold folios and JSON sidecars, still searchable
+        graph_state.json  <- node metadata and legacy association edges
+        memory_records.jsonl <- typed-claim lifecycle events
     """
 
-    # Decay half-life in hours. Memories older than this feel "faded".
-    # 48h = a thought from yesterday is at ~50% activation.
+    # Recency tie-break half-life for episode search. This does not expire
+    # durable records or make old evidence unavailable.
     HALF_LIFE_HOURS: float = 48.0
 
     # Activation cap (to prevent runaway reinforcement)
@@ -556,16 +558,16 @@ class TheLibraryMemory:
         for d in (self.entries_dir, self.knowledge_dir, self.archive_dir):
             os.makedirs(d, exist_ok=True)
 
-        # Neural graph: List of node dicts
+        # Episodic, knowledge, and archived source nodes
         self.nodes: List[Dict[str, Any]] = []
 
-        # Hebbian adjacency: (min_id, max_id) -> weight
+        # Legacy weighted adjacency: (min_id, max_id) -> weight
         self.edge_weights: Dict[Tuple[int, int], float] = {}
 
         # Fast lookup: entry_id -> index in self.nodes
         self._id_to_node_idx: Dict[str, int] = {}
 
-        # TF-IDF semantic index
+        # TF-IDF lexical index
         self._tfidf = _TfIdfIndex()
 
         # Live LibraryEntry objects (in-progress and recently completed)
@@ -647,13 +649,17 @@ class TheLibraryMemory:
     @_serialized_memory_method
     def _sync_filesystem(self):
         """
-        Scans entries/ and knowledge/ for any .md files not yet in the graph
+        Scans entries/, knowledge/, and archive/ for Markdown files not yet indexed
         (e.g. files written by a previous session that crashed before saving state).
         """
         known_ids = {nd["entry_id"] for nd in self.nodes}
         now = datetime.datetime.now()
 
-        for subdir, is_knowledge in [(self.entries_dir, False), (self.knowledge_dir, True)]:
+        for subdir, is_knowledge, is_archived in (
+            (self.entries_dir, False, False),
+            (self.knowledge_dir, True, False),
+            (self.archive_dir, False, True),
+        ):
             if not os.path.exists(subdir):
                 continue
             for fname in sorted(os.listdir(subdir)):
@@ -664,10 +670,19 @@ class TheLibraryMemory:
                     # Ensure TF-IDF is indexed for restored nodes
                     node_idx = self._id_to_node_idx.get(doc_id)
                     if node_idx is not None and node_idx < len(self.nodes):
-                        self._tfidf.index(doc_id, self.nodes[node_idx].get("content", ""))
+                        node = self.nodes[node_idx]
+                        node["is_archived"] = is_archived
+                        source_path = node.get("full_path")
+                        try:
+                            with open(source_path, "r", encoding="utf-8") as source:
+                                indexed_text = source.read()
+                        except (OSError, TypeError):
+                            indexed_text = node.get("content", "")
+                        self._tfidf.index(doc_id, indexed_text)
                     continue
                 path = os.path.join(subdir, fname)
-                self._index_file(path, doc_id, is_knowledge=is_knowledge, now=now)
+                self._index_file(path, doc_id, is_knowledge=is_knowledge, now=now,
+                                 is_archived=is_archived)
 
     def _index_file(
         self,
@@ -675,6 +690,7 @@ class TheLibraryMemory:
         doc_id: str,
         is_knowledge: bool,
         now: datetime.datetime,
+        is_archived: bool = False,
     ):
         """Parses a markdown document and registers it as a neural node."""
         try:
@@ -718,10 +734,14 @@ class TheLibraryMemory:
             "access_count": 1,
             "activation_strength": 1.5 if is_knowledge else 1.0,
             "is_knowledge": is_knowledge,
+            "is_archived": is_archived,
             "tags": tags,
             "content": snippet,
             "full_path": path,
-            "context": "Master Knowledge Node" if is_knowledge else "Episodic Folio",
+            "context": (
+                "Master Knowledge Node" if is_knowledge
+                else ("[ARCHIVED] Episodic Folio" if is_archived else "Episodic Folio")
+            ),
             "links": [],
             "quality_score": quality_score,
         }
@@ -795,11 +815,9 @@ class TheLibraryMemory:
 
         # Re-index for TF-IDF with full text
         self._tfidf.remove(entry.id)
-        full_text = (
-            f"{entry.user_prompt} {entry.synthesis or ''} {' '.join(entry.tags)} "
-            + " ".join(step.functioning_explanation for step in entry.steps)
-        )
-        self._tfidf.index(entry.id, full_text)
+        # Index the exact persisted representation so startup and live
+        # indexing see the same prompts, outputs, tool results, and citations.
+        self._tfidf.index(entry.id, entry.to_markdown())
 
         self.save_graph_state()
         return path
@@ -833,29 +851,21 @@ class TheLibraryMemory:
 
     @staticmethod
     def _deduplicate(results: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
-        """Drop near-duplicate folios, keeping the highest-scoring copy."""
+        """Remove repeated node IDs without collapsing distinct episodes.
+
+        Similar titles and repeated template excerpts can describe different
+        dates, outcomes, or project states, so text similarity is not identity.
+        """
         kept: List[Dict[str, Any]] = []
-        signatures: List[Tuple[str, str]] = []
+        seen = set()
         for node in results:
-            title = " ".join(
-                re.sub(
-                    r"[^a-z0-9]+",
-                    " ",
-                    (node.get("title") or node.get("entry_id") or "").lower(),
-                ).split()
-            )[:120]
-            content = " ".join((node.get("content") or "").lower().split())[:300]
-            duplicate = False
-            for seen_title, seen_content in signatures:
-                if (SequenceMatcher(None, title, seen_title).ratio() >= 0.9
-                        or SequenceMatcher(None, content, seen_content).ratio() >= 0.9):
-                    duplicate = True
-                    break
-            if not duplicate:
-                kept.append(node)
-                signatures.append((title, content))
-                if len(kept) >= limit:
-                    break
+            key = node.get("entry_id", node.get("id"))
+            if key in seen:
+                continue
+            seen.add(key)
+            kept.append(node)
+            if len(kept) >= limit:
+                break
         return kept
 
     def _weighted_adjacency(self) -> Dict[int, List[Tuple[int, float]]]:
@@ -874,42 +884,36 @@ class TheLibraryMemory:
     def recall(
         self,
         query: str,
-        depth: int = 2,
+        depth: int = 0,
         top_k: int = 5,
         min_score: float = 0.01,
-        reinforce: bool = True,
+        reinforce: bool = False,
         dedupe: bool = True,
         exclude_entry_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
-        Time-Aware Semantic Neural Recall.
+        Time-aware episodic recall. Ordinary calls are read-only and do not
+        follow legacy associative edges. Set depth > 0 to explicitly explore
+        the graph, and reinforce=True only for deliberate learning experiments.
 
-        Algorithm:
-          1. Detect temporal intent modifiers in query
-          2. Score every node with a composite function:
-               TF-IDF semantic similarity      (primary signal, *3.0)
-             + keyword exact match bonus        (fast path, *1.5)
-             + recency decay  e^(-dt/tau)       (tau = half-life, *1.5)
-             + log(1 + access_count) * 0.4     (frequency boost)
-             + activation_strength              (Hebbian accumulated)
-             + knowledge node bonus            (+1.5)
-             + quality bonus                   (quality_score * 0.5)
-             + temporal query bonus            (+2.0 if node < 3h old)
-          3. Select top-k by composite score
-          4. Traverse Hebbian graph edges via BFS to depth `depth`
-          5. Apply Hebbian reinforcement to all activated nodes
-          6. Persist updated graph state
+        Ranking is query-led: TF-IDF term evidence and token coverage dominate;
+        exact phrase and title coverage add modest signals. A tiny recency
+        tie-break applies generally and a larger one applies to temporal queries.
+        Usage frequency and activation never raise unrelated records. Graph
+        traversal and reinforcement are explicit opt-ins; the default path is
+        read-only and does not scan the legacy adjacency map.
 
-        Returns list of node dicts, each annotated with `recall_score`.
+        Returns node dicts annotated with `recall_score`.
         """
         now = datetime.datetime.now()
         q_lower = query.lower()
 
         temporal_keywords = {
-            "earlier", "recently", "today", "just", "before",
-            "past", "history", "trend", "yesterday", "last time",
+            "earlier", "recently", "today", "just", "before", "past",
+            "history", "trend", "yesterday", "last time", "most recent",
+            "latest", "current", "right now",
         }
-        is_temporal = bool(temporal_keywords.intersection(q_lower.split()))
+        is_temporal = any(keyword in q_lower for keyword in temporal_keywords)
 
         query_tokens = _TfIdfIndex._tokenize(query)
 
@@ -923,55 +927,41 @@ class TheLibraryMemory:
             created_dt = _parse_dt(nd["created_at"])
             elapsed_h = _hours_ago(created_dt)
 
-            # Semantic score
-            semantic = self._tfidf.score(doc_id, query_tokens) * 3.0
-
-            # Keyword exact-match bonus
-            content_lower = nd["content"].lower()
-            tags_text = " ".join(nd.get("tags", [])).lower()
-            title_lower = nd.get("title", "").lower()
-            keyword_hits = sum(
-                1.0 for t in query_tokens
-                if t in content_lower or t in tags_text or t in title_lower
+            # Query match is the primary signal. Recency, past access count,
+            # activation, and quality must not make unrelated records outrank
+            # evidence that actually matches this request.
+            semantic = self._tfidf.score(doc_id, query_tokens) / max(len(query_tokens), 1)
+            indexed_tokens = set(_TfIdfIndex._tokenize(
+                " ".join([nd.get("title", ""), nd.get("content", ""), " ".join(nd.get("tags", []))])
+            ))
+            keyword_hits = sum(1 for token in query_tokens if token in indexed_tokens)
+            coverage = keyword_hits / max(len(query_tokens), 1)
+            title_tokens = _TfIdfIndex._tokenize(nd.get("title", ""))
+            title_coverage = (
+                sum(1 for token in query_tokens if token in title_tokens) / max(len(query_tokens), 1)
             )
-            keyword_bonus = keyword_hits * 1.5
+            phrase_match = bool(query.strip()) and query.casefold().strip() in (
+                (nd.get("title", "") + " " + nd.get("content", "")).casefold()
+            )
 
-            # Title match bonus: if query closely matches node title, boost significantly
-            # Helps retrieval when query is the markdown title of the target entry
-            node_title = nd.get("title", "").lower()
-            if node_title and query_tokens:
-                q_norm = " ".join(query_tokens)
-                t_norm = " ".join(_TfIdfIndex._tokenize(node_title))
-                if q_norm and t_norm:
-                    from difflib import SequenceMatcher
-                    title_sim = SequenceMatcher(None, q_norm, t_norm).ratio()
-                    if title_sim >= 0.7:
-                        keyword_bonus += 3.0 * title_sim  # up to +3.0 for close title match
-
-            if semantic == 0.0 and keyword_bonus == 0.0 and not is_temporal:
+            if keyword_hits == 0 and not is_temporal:
+                continue
+            if query_tokens and coverage < 0.2 and not is_temporal:
                 continue
 
-            # Recency decay
-            recency = math.exp(-elapsed_h / self.HALF_LIFE_HOURS) * 1.5
-
-            # Frequency reinforcement
-            freq_boost = math.log(1 + nd.get("access_count", 1)) * 0.4
-
-            # Activation strength
-            activation = nd.get("activation_strength", 1.0)
-
-            # Knowledge node priority
-            knowledge_bonus = 1.5 if nd.get("is_knowledge", False) else 0.0
-
-            # Quality bonus
-            quality_bonus = nd.get("quality_score", 0.0) * 0.5
-
-            # Temporal recency bonus
-            temporal_bonus = 2.0 if (is_temporal and elapsed_h < 3.0) else 0.0
-
+            # Tiny recency tie-break; only explicit time-oriented queries get
+            # a meaningful recency signal. Durable facts do not expire merely
+            # because they have not been recalled recently.
+            recency_tiebreak = math.exp(-elapsed_h / self.HALF_LIFE_HOURS) * 0.05
+            temporal_bonus = 0.75 if is_temporal and elapsed_h < 72.0 else 0.0
+            exact_phrase_bonus = 1.0 if phrase_match else 0.0
             final_score = (
-                semantic + keyword_bonus + recency + freq_boost
-                + activation + knowledge_bonus + quality_bonus + temporal_bonus
+                semantic * 3.0
+                + coverage * 1.5
+                + title_coverage * 0.5
+                + exact_phrase_bonus
+                + recency_tiebreak
+                + temporal_bonus
             )
 
             if final_score >= min_score:
@@ -981,10 +971,10 @@ class TheLibraryMemory:
         scored.sort(key=lambda x: x[0], reverse=True)
         seeds = [item[1] for item in scored[:top_k]]
 
-        # BFS traversal over weighted Hebbian edges. Only edges at or above
-        # GRAPH_EDGE_MIN_WEIGHT count as associations, and fan-out is capped so
-        # one seed cannot flood the context with weak neighbours.
-        adjacency = self._weighted_adjacency()
+        # BFS traversal over weighted legacy edges is an explicit exploration
+        # mode. The production path is direct retrieval. Avoid scanning the legacy
+        # 47k-edge graph at all unless the caller explicitly requests traversal.
+        adjacency = self._weighted_adjacency() if depth > 0 else {}
 
         results: List[Dict[str, Any]] = []
         visited: Set[int] = set()
@@ -1068,19 +1058,16 @@ class TheLibraryMemory:
         dry_run: bool = False,
     ) -> Dict[str, Any]:
         """
-        Archives episodic nodes that are:
-          1. Dormant for longer than dormancy_threshold_hours
-          2. Have activation_strength < 1.2 (not reinforced by Hebbian learning)
-
-        Knowledge nodes are never pruned.
-        Archived folios move to library/archive/ (still readable, just inactive).
+        Moves cold episodic nodes to library/archive/. Archived folios remain
+        indexed and searchable after restart. Knowledge nodes and already
+        archived nodes are never moved again.
         """
         threshold_h = dormancy_threshold_hours or self.PRUNE_DORMANCY_HOURS
         pruned = []
         kept = []
 
         for nd in self.nodes:
-            if nd.get("is_knowledge", False):
+            if nd.get("is_knowledge", False) or nd.get("is_archived", False):
                 kept.append(nd)
                 continue
             last_access = _parse_dt(nd.get("last_accessed_at", nd.get("created_at")))
@@ -1091,21 +1078,13 @@ class TheLibraryMemory:
                 pruned.append(nd)
                 if not dry_run:
                     self._archive_node(nd)
+                    kept.append(nd)  # archived nodes stay searchable in this process
             else:
                 kept.append(nd)
 
         if not dry_run and pruned:
-            pruned_ids = {nd["id"] for nd in pruned}
-            self.nodes = kept
-            for i, nd in enumerate(self.nodes):
-                nd["id"] = i
-                self._id_to_node_idx[nd["entry_id"]] = i
-            # Drop edges that reference pruned node IDs
-            self.edge_weights = {
-                (a, b): w
-                for (a, b), w in self.edge_weights.items()
-                if a not in pruned_ids and b not in pruned_ids
-            }
+            # Keep stable node IDs and legacy edges. Archiving is a storage
+            # move, not deletion from the searchable memory graph.
             self.save_graph_state()
 
         return {
@@ -1124,14 +1103,21 @@ class TheLibraryMemory:
             try:
                 shutil.move(src, dst)
                 nd["full_path"] = dst
+                json_src = os.path.splitext(src)[0] + ".json"
+                if os.path.exists(json_src):
+                    json_dst = os.path.splitext(dst)[0] + ".json"
+                    shutil.move(json_src, json_dst)
+                nd["is_archived"] = True
                 nd["context"] = "[ARCHIVED] " + nd.get("context", "")
             except Exception as e:
                 print(f" [Memory] Warning archiving {src}: {e}")
 
     def link_nodes(self, entry_id_a: str, entry_id_b: str, weight: float = 1.0, save: bool = True):
-        """
-        Manually creates a bidirectional Hebbian edge between two nodes.
-        Used by the Librarian when it discovers thematic connections during consolidation.
+        """Manually adds a legacy weighted edge between two known node IDs.
+
+        Ordinary recall never uses these edges. Do not infer them from broad
+        tags; future edge creation should include an explicit relation type and
+        evidence source before it can influence retrieval.
         """
         idx_a = self._id_to_node_idx.get(entry_id_a)
         idx_b = self._id_to_node_idx.get(entry_id_b)
@@ -1165,8 +1151,13 @@ class TheLibraryMemory:
             clean_text = " ".join(str(text).split())
             if len(clean_text) > max_snippet_len:
                 clean_text = clean_text[:max_snippet_len].rstrip() + "..."
+            created_at = node.get("created_at")
+            if isinstance(created_at, datetime.datetime):
+                created_at = created_at.isoformat()
             snippets.append({
                 "entry_id": entry_id,
+                "title": node.get("title", ""),
+                "created_at": created_at,
                 "text": clean_text,
                 "relevance": round(float(node.get("recall_score", 0.0)), 2)
             })
@@ -1204,7 +1195,8 @@ class TheLibraryMemory:
         cold = sum(
             1
             for nd in episodic_nodes
-            if _hours_ago(_parse_dt(nd.get("last_accessed_at", nd.get("created_at"))))
+            if not nd.get("is_archived", False)
+            and _hours_ago(_parse_dt(nd.get("last_accessed_at", nd.get("created_at"))))
             > self.PRUNE_DORMANCY_HOURS
             and nd.get("activation_strength", 1.0) < 1.2
         )
@@ -1236,6 +1228,7 @@ class TheLibraryMemory:
                 "entry_id": nd.get("entry_id"),
                 "title": nd.get("title", "Untitled"),
                 "is_knowledge": nd.get("is_knowledge", False),
+                "is_archived": nd.get("is_archived", False),
                 "tags": nd.get("tags", []),
                 "activation": round(nd.get("activation_strength", 1.0), 2),
                 "quality_score": nd.get("quality_score", 0.0),
@@ -1265,7 +1258,10 @@ class TheLibraryMemory:
         lines.append(f"*Total Indexed Folios and Nodes: {len(self.nodes)}*\n")
         for nd in self.nodes:
             entry_ref = f" (`{nd.get('entry_id', 'raw')}`)" if "entry_id" in nd else ""
-            badge = "[Knowledge]" if nd.get("is_knowledge") else "[Episodic]"
+            badge = (
+                "[Knowledge]" if nd.get("is_knowledge")
+                else ("[Archived]" if nd.get("is_archived") else "[Episodic]")
+            )
             lines.append(f"## {badge} Node {nd['id']}{entry_ref} - {nd.get('context', 'General')}\n")
             lines.append(f"- **Title:** {nd.get('title', 'Untitled')}")
             lines.append(

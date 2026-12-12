@@ -32,6 +32,17 @@ def _tokens(text: str) -> List[str]:
     return list(dict.fromkeys(re.findall(r"[\w]{2,}", (text or "").casefold())))
 
 
+def _validity_intervals_overlap(left: Dict[str, Any], right: Dict[str, Any]) -> bool:
+    """Return whether two claim validity intervals overlap in UTC."""
+    earliest = dt.datetime.min.replace(tzinfo=dt.timezone.utc)
+    latest = dt.datetime.max.replace(tzinfo=dt.timezone.utc)
+    left_start = _parse_time(left["valid_from"]) if left.get("valid_from") else earliest
+    right_start = _parse_time(right["valid_from"]) if right.get("valid_from") else earliest
+    left_end = _parse_time(left["valid_until"]) if left.get("valid_until") else latest
+    right_end = _parse_time(right["valid_until"]) if right.get("valid_until") else latest
+    return max(left_start, right_start) < min(left_end, right_end)
+
+
 class MemoryLedger:
     """Curated memories with provenance and explicit, auditable lifecycles.
 
@@ -85,10 +96,10 @@ class MemoryLedger:
         elif op == "supersede":
             old = self._records[event["memory_id"]]
             replacement = event["replacement"]
-            effective_at = replacement.get("valid_from") or event["at"]
+            effective_at = _parse_time(replacement.get("valid_from") or event["at"])
             old_until = old.get("valid_until")
-            if not old_until or effective_at < old_until:
-                old_until = effective_at
+            if not old_until or effective_at < _parse_time(old_until):
+                old_until = effective_at.isoformat()
             old.update(status="superseded", superseded_by=replacement["id"],
                        superseded_at=event["at"], valid_until=old_until, updated_at=event["at"])
             replacement = dict(event["replacement"])
@@ -116,7 +127,8 @@ class MemoryLedger:
 
     @staticmethod
     def _new_record(content: str, kind: str, source_refs: Iterable[str], confidence: float,
-                    valid_from: Optional[str], valid_until: Optional[str], tags: Iterable[str]) -> Dict[str, Any]:
+                    valid_from: Optional[str], valid_until: Optional[str], tags: Iterable[str],
+                    claim_key: Optional[str] = None) -> Dict[str, Any]:
         content = str(content or "").strip()
         kind = str(kind or "fact").strip().lower()
         refs = list(dict.fromkeys(str(ref).strip() for ref in (source_refs or []) if str(ref).strip()))
@@ -129,6 +141,14 @@ class MemoryLedger:
         confidence = float(confidence)
         if not 0.0 <= confidence <= 1.0:
             raise ValueError("Confidence must be between 0 and 1.")
+        for label, value in (("valid_from", valid_from), ("valid_until", valid_until)):
+            if value:
+                try:
+                    _parse_time(value)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"{label} must be an ISO-8601 timestamp or date.") from exc
+        if valid_from and valid_until and _parse_time(valid_until) <= _parse_time(valid_from):
+            raise ValueError("valid_until must be later than valid_from.")
         return {
             "id": uuid.uuid4().hex,
             "content": content,
@@ -138,12 +158,16 @@ class MemoryLedger:
             "valid_from": valid_from,
             "valid_until": valid_until,
             "tags": list(dict.fromkeys(str(tag).strip() for tag in (tags or []) if str(tag).strip())),
+            # Optional manually assigned slot; only claims explicitly sharing
+            # this key are treated as conflicts.
+            "claim_key": str(claim_key).strip().casefold() if claim_key else None,
         }
 
     def propose(self, content: str, kind: str = "fact", source_refs: Optional[Iterable[str]] = None,
                 confidence: float = 0.5, valid_from: Optional[str] = None,
-                valid_until: Optional[str] = None, tags: Optional[Iterable[str]] = None) -> Dict[str, Any]:
-        record = self._new_record(content, kind, source_refs or [], confidence, valid_from, valid_until, tags or [])
+                valid_until: Optional[str] = None, tags: Optional[Iterable[str]] = None,
+                claim_key: Optional[str] = None) -> Dict[str, Any]:
+        record = self._new_record(content, kind, source_refs or [], confidence, valid_from, valid_until, tags or [], claim_key)
         self._append({"op": "propose", "record": record})
         return self.get(record["id"])
 
@@ -156,13 +180,24 @@ class MemoryLedger:
                 return dict(record)
             if record["status"] != "candidate":
                 raise ValueError(f"Cannot confirm a {record['status']} memory.")
+            claim_key = record.get("claim_key")
+            if claim_key and any(
+                other_id != memory_id and other.get("status") == "active"
+                and other.get("claim_key") == claim_key
+                and _validity_intervals_overlap(record, other)
+                for other_id, other in self._records.items()
+            ):
+                raise ValueError(
+                    f"Another active memory uses claim_key '{claim_key}'. "
+                    "Review it and supersede it, or choose a different claim_key."
+                )
             self._append({"op": "confirm", "memory_id": memory_id})
             return self.get(memory_id)
 
     def supersede(self, memory_id: str, content: str, kind: Optional[str] = None,
                   source_refs: Optional[Iterable[str]] = None, confidence: float = 0.8,
                   valid_from: Optional[str] = None, valid_until: Optional[str] = None,
-                  tags: Optional[Iterable[str]] = None) -> Dict[str, Any]:
+                  tags: Optional[Iterable[str]] = None, claim_key: Optional[str] = None) -> Dict[str, Any]:
         with self._lock:
             old = self._records.get(memory_id)
             if not old:
@@ -170,7 +205,8 @@ class MemoryLedger:
             if old["status"] != "active":
                 raise ValueError("Only an active memory can be superseded.")
             replacement = self._new_record(content, kind or old["type"], source_refs or old["source_refs"],
-                                           confidence, valid_from, valid_until, tags or old["tags"])
+                                           confidence, valid_from, valid_until, tags or old["tags"],
+                                           claim_key or old.get("claim_key"))
             replacement["supersedes"] = memory_id
             self._append({"op": "supersede", "memory_id": memory_id, "replacement": replacement})
             return self.get(replacement["id"])
@@ -246,6 +282,14 @@ class MemoryLedger:
             utility_signal = (utility_score - 0.5) * 0.1
             record["recall_score"] = round((overlap / len(query_tokens)) + phrase_bonus
                                             + confidence_signal + utility_signal, 4)
+            if record.get("claim_key") and record.get("status") == "active":
+                record["conflicts_with"] = sorted(
+                    other["id"] for other in records
+                    if other["id"] != record["id"]
+                    and other.get("status") == "active"
+                    and other.get("claim_key") == record["claim_key"]
+                    and _validity_intervals_overlap(record, other)
+                )
             results.append(record)
         results.sort(key=lambda item: (item["recall_score"], item.get("confidence", 0.0), item.get("updated_at", "")), reverse=True)
         return results[:max(0, min(int(top_k), 100))]

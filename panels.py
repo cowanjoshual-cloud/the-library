@@ -128,7 +128,7 @@ class PromptOptimizerPanel(BasePanel):
                             if not any(m["entry_id"] == r["entry_id"] for m in injected_memory):
                                 injected_memory.append(r)
                     elif hasattr(self.memory, "recall"):
-                        nodes = self.memory.recall(raw_text, top_k=2)
+                        nodes = self.memory.recall(raw_text, top_k=2, depth=0, reinforce=False)
                         for n in nodes:
                             eid = n.get("entry_id") or n.get("id", "node")
                             txt = n.get("content") or n.get("summary") or ""
@@ -272,7 +272,10 @@ class PromptOptimizerPanel(BasePanel):
         # Search Panel / General target: use a fresh, compact Ollama request.
         mem_context = ""
         if injected_memory:
-            mem_lines = [f"- [{m.get('entry_id')}]: {m.get('text')}" for m in injected_memory]
+            mem_lines = [
+                f"- [{m.get('entry_id')} | {m.get('created_at') or 'date unknown'}]: {m.get('text')}"
+                for m in injected_memory
+            ]
             mem_context = "\nRelevant Knowledge Memory:\n" + "\n".join(mem_lines) + "\n"
 
         docs = injected_documents or []
@@ -1200,7 +1203,7 @@ class MemoryPanel(BasePanel):
                 record = ledger.propose(data.get("content") or query, kind=data.get("type", "fact"),
                                        source_refs=refs, confidence=data.get("confidence", 0.5),
                                        valid_from=data.get("valid_from"), valid_until=data.get("valid_until"),
-                                       tags=data.get("tags", []))
+                                       tags=data.get("tags", []), claim_key=data.get("claim_key"))
             except (TypeError, ValueError) as exc:
                 return {"origin": "memory", "status": "error", "data": {"error": str(exc)}}
             return {"origin": "memory", "status": "success", "data": {"record": record, "result": record},
@@ -1221,7 +1224,7 @@ class MemoryPanel(BasePanel):
                                           kind=data.get("type"), source_refs=refs,
                                           confidence=data.get("confidence", 0.8),
                                           valid_from=data.get("valid_from"), valid_until=data.get("valid_until"),
-                                          tags=data.get("tags"))
+                                          tags=data.get("tags"), claim_key=data.get("claim_key"))
             except (KeyError, TypeError, ValueError) as exc:
                 return {"origin": "memory", "status": "error", "data": {"error": str(exc)}}
             return {"origin": "memory", "status": "success", "data": {"record": record, "result": record},
@@ -1261,7 +1264,7 @@ class MemoryPanel(BasePanel):
             return {"origin": "memory", "status": "success", "data": {"query": query, "records": records, "result": records},
                     "functioning": f"Found {len(records)} source-linked typed memories."}
         if action in ("recall", "answer"):
-            memories = self.memory.recall(query, depth=1, top_k=5, exclude_entry_id=active_id) if self.memory and query else []
+            memories = self.memory.recall(query, depth=0, top_k=5, reinforce=False, exclude_entry_id=active_id) if self.memory and query else []
             documents = self.document_rag.search(query, top_k=5, exclude_entry_id=active_id) if self.document_rag and query else []
             claims = ledger.search(query, top_k=5) if ledger and query else []
             answer = self._answer(query, memories, documents, data.get("soul_context", ""), claims) if action == "answer" else ""

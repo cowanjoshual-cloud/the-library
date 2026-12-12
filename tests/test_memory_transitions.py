@@ -27,18 +27,18 @@ def test_repeated_prompts_and_interrupted_restart(tmp_path):
     assert (tmp_path / "entries" / f"{second.id}.json").exists()
 
 
-def test_graph_exclusion_applies_to_seeds_neighbours_and_learning(tmp_path):
+def test_graph_exclusion_applies_and_normal_recall_is_read_only(tmp_path):
     memory = TheLibraryMemory(str(tmp_path))
     memory.add_entry("quartz archive", "active")
     memory.add_entry("quartz collection", "prior")
     memory.edge_weights[(0, 1)] = memory.GRAPH_EDGE_MIN_WEIGHT
     hits = memory.recall("quartz archive", top_k=1, depth=1, exclude_entry_id="raw_0")
     assert [n["id"] for n in hits] == [1]
-    assert [n["access_count"] for n in memory.nodes] == [1, 2]
+    assert [n["access_count"] for n in memory.nodes] == [1, 1]
     assert memory.edge_weights[(0, 1)] == memory.GRAPH_EDGE_MIN_WEIGHT
     snippets = memory.recall_for_injection("quartz", top_k=1, exclude_entry_id="raw_0")
     assert snippets[0]["entry_id"] == "raw_1"
-    assert memory.nodes[1]["access_count"] == 2
+    assert memory.nodes[1]["access_count"] == 1
 
 
 def test_document_exclusion_before_limit(tmp_path):
@@ -112,7 +112,7 @@ def test_stateless_request_through_real_panels(tmp_path, monkeypatch):
     assert "LOCATION: final_synthesis" in prompts[4]
     assert "LATEST worker result" in prompts[4]
     assert "[soul]" not in prompts[4]
-    assert writes.call_count == 2  # one panel recall and one completed folio
+    assert writes.call_count == 1  # only the completed folio mutates graph state
     snapshot = json.loads(Path(result["markdown_path"]).with_suffix(".json").read_text())
     assert snapshot["status"] == "completed"
     assert snapshot["working_context"]["event"] == "entry_complete"
