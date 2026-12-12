@@ -27,6 +27,7 @@ jobs:
           tests/test_memory_persistence.py
           tests/test_memory_graph.py
           tests/test_memory_transitions.py
+          tests/test_memory_ledger.py
           tests/test_self_mod_guard.py
           tests/test_soul_panel.py
           tests/test_stateless_router.py
