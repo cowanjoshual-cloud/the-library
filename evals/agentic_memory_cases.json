@@ -118,7 +118,7 @@
       ],
       "claim_ops": [
         {"op": "propose", "key": "old_provider", "content": "The active inference provider is Ollama.", "type": "project_state", "claim_key": "inference.provider", "valid_from": "2026-10-01T00:00:00+00:00", "source_episode": "old_provider_source"},
-        {"op": "propose", "key": "ollama_restart_procedure", "content": "Restart the current inference endpoint using systemctl --user restart ollama.service.", "type": "procedure", "claim_key": "inference.restart.procedure", "source_episode": "old_provider_source"},
+        {"op": "propose", "key": "ollama_restart_procedure", "content": "Restart the current inference endpoint using systemctl --user restart ollama.service.", "type": "procedure", "claim_key": "inference.restart.procedure", "source_episode": "old_provider_source", "depends_on": ["old_provider"]},
         {"op": "supersede", "target": "old_provider", "key": "new_provider", "content": "The active inference provider is the Qwen server managed by hermes-qwen4-q8.service.", "claim_key": "inference.provider", "valid_from": "2026-12-01T00:00:00+00:00", "source_episode": "new_provider_source"}
       ],
       "expected_episode_keys": ["new_provider_source"],

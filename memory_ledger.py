@@ -94,6 +94,8 @@ class MemoryLedger:
         elif op == "confirm":
             record = self._records[event["memory_id"]]
             record.update(status="active", confirmed_at=event["at"], updated_at=event["at"])
+            for field in ("needs_review_by", "needs_review_reason", "needs_review_at"):
+                record.pop(field, None)
         elif op == "supersede":
             old = self._records[event["memory_id"]]
             replacement = event["replacement"]
@@ -106,9 +108,11 @@ class MemoryLedger:
             replacement = dict(event["replacement"])
             replacement.update(status="active", created_at=event["at"], confirmed_at=event["at"], updated_at=event["at"])
             self._records[replacement["id"]] = replacement
+            self._invalidate_dependents(event, event["memory_id"])
         elif op == "retract":
             record = self._records[event["memory_id"]]
             record.update(status="retracted", retraction_reason=event.get("reason", ""), updated_at=event["at"])
+            self._invalidate_dependents(event, event["memory_id"])
         elif op == "feedback":
             record = self._records[event["memory_id"]]
             utility = record.setdefault("utility", {"helpful": 0, "unhelpful": 0, "count": 0, "score": 0.5})
@@ -126,10 +130,56 @@ class MemoryLedger:
         else:
             raise ValueError(f"Unknown memory event operation: {op}")
 
+    def _dependent_ids(self, memory_id: str) -> List[str]:
+        """Return direct and transitive dependents in source-before-derived order."""
+        affected: List[str] = []
+        seen = {memory_id}
+        frontier = [memory_id]
+        while frontier:
+            source_id = frontier.pop(0)
+            for record_id, record in self._records.items():
+                if (record_id not in seen and record.get("status") in ("active", "needs_review")
+                        and source_id in record.get("depends_on", [])):
+                    seen.add(record_id)
+                    affected.append(record_id)
+                    frontier.append(record_id)
+        return affected
+
+    def _invalidate_dependents(self, event: Dict[str, Any], source_id: str) -> None:
+        for dependent_id in event.get("invalidated_dependents", []):
+            record = self._records.get(dependent_id)
+            if not record:
+                continue
+            causes = [dependency_id for dependency_id in record.get("depends_on", [])
+                      if dependency_id == source_id
+                      or self._records.get(dependency_id, {}).get("status") == "needs_review"]
+            if not causes:
+                continue
+            causes = list(dict.fromkeys(record.get("needs_review_by", []) + causes))
+            record.update(
+                status="needs_review",
+                needs_review_by=causes,
+                needs_review_reason="A source claim this memory depends on changed or was retracted.",
+                needs_review_at=event["at"],
+                updated_at=event["at"],
+            )
+
+    def _validate_dependencies(self, dependency_ids: Iterable[str]) -> List[str]:
+        if isinstance(dependency_ids, str):
+            dependency_ids = [dependency_ids]
+        dependencies = list(dict.fromkeys(str(item).strip() for item in (dependency_ids or []) if str(item).strip()))
+        for dependency_id in dependencies:
+            dependency = self._records.get(dependency_id)
+            if not dependency:
+                raise ValueError(f"Unknown memory dependency: {dependency_id}")
+            if dependency.get("status") not in ("active", "candidate"):
+                raise ValueError(f"Memory dependency {dependency_id} is {dependency.get('status')} and cannot support a new claim.")
+        return dependencies
+
     @staticmethod
     def _new_record(content: str, kind: str, source_refs: Iterable[str], confidence: float,
                     valid_from: Optional[str], valid_until: Optional[str], tags: Iterable[str],
-                    claim_key: Optional[str] = None) -> Dict[str, Any]:
+                    claim_key: Optional[str] = None, depends_on: Optional[Iterable[str]] = None) -> Dict[str, Any]:
         content = str(content or "").strip()
         kind = str(kind or "fact").strip().lower()
         refs = list(dict.fromkeys(str(ref).strip() for ref in (source_refs or []) if str(ref).strip()))
@@ -162,14 +212,18 @@ class MemoryLedger:
             # Optional manually assigned slot; only claims explicitly sharing
             # this key are treated as conflicts.
             "claim_key": str(claim_key).strip().casefold() if claim_key else None,
+            "depends_on": list(dict.fromkeys(str(item).strip() for item in (depends_on or []) if str(item).strip())),
         }
 
     def propose(self, content: str, kind: str = "fact", source_refs: Optional[Iterable[str]] = None,
                 confidence: float = 0.5, valid_from: Optional[str] = None,
                 valid_until: Optional[str] = None, tags: Optional[Iterable[str]] = None,
-                claim_key: Optional[str] = None) -> Dict[str, Any]:
-        record = self._new_record(content, kind, source_refs or [], confidence, valid_from, valid_until, tags or [], claim_key)
-        self._append({"op": "propose", "record": record})
+                claim_key: Optional[str] = None, depends_on: Optional[Iterable[str]] = None) -> Dict[str, Any]:
+        with self._lock:
+            dependencies = self._validate_dependencies(depends_on or [])
+            record = self._new_record(content, kind, source_refs or [], confidence, valid_from,
+                                      valid_until, tags or [], claim_key, dependencies)
+            self._append({"op": "propose", "record": record})
         return self.get(record["id"])
 
     def confirm(self, memory_id: str) -> Dict[str, Any]:
@@ -179,8 +233,13 @@ class MemoryLedger:
                 raise KeyError(f"Unknown memory id: {memory_id}")
             if record["status"] == "active":
                 return copy.deepcopy(record)
-            if record["status"] != "candidate":
+            if record["status"] not in ("candidate", "needs_review"):
                 raise ValueError(f"Cannot confirm a {record['status']} memory.")
+            dependency_blockers = [dependency_id for dependency_id in record.get("depends_on", [])
+                                   if self._records.get(dependency_id, {}).get("status") != "active"]
+            if dependency_blockers:
+                raise ValueError("Cannot confirm this memory until its dependencies are active: "
+                                 + ", ".join(dependency_blockers))
             claim_key = record.get("claim_key")
             if claim_key and any(
                 other_id != memory_id and other.get("status") == "active"
@@ -198,18 +257,27 @@ class MemoryLedger:
     def supersede(self, memory_id: str, content: str, kind: Optional[str] = None,
                   source_refs: Optional[Iterable[str]] = None, confidence: float = 0.8,
                   valid_from: Optional[str] = None, valid_until: Optional[str] = None,
-                  tags: Optional[Iterable[str]] = None, claim_key: Optional[str] = None) -> Dict[str, Any]:
+                  tags: Optional[Iterable[str]] = None, claim_key: Optional[str] = None,
+                  depends_on: Optional[Iterable[str]] = None) -> Dict[str, Any]:
         with self._lock:
             old = self._records.get(memory_id)
             if not old:
                 raise KeyError(f"Unknown memory id: {memory_id}")
-            if old["status"] != "active":
-                raise ValueError("Only an active memory can be superseded.")
+            if old["status"] not in ("active", "needs_review"):
+                raise ValueError("Only an active or needs-review memory can be superseded.")
+            dependencies = self._validate_dependencies(
+                old.get("depends_on", []) if depends_on is None else depends_on
+            )
+            invalidated_dependents = self._dependent_ids(memory_id)
+            if set(dependencies).intersection(invalidated_dependents):
+                raise ValueError("A replacement cannot depend on a claim that this update will invalidate.")
             replacement = self._new_record(content, kind or old["type"], source_refs or old["source_refs"],
                                            confidence, valid_from, valid_until, tags or old["tags"],
-                                           claim_key or old.get("claim_key"))
+                                           claim_key or old.get("claim_key"), dependencies)
             replacement["supersedes"] = memory_id
-            self._append({"op": "supersede", "memory_id": memory_id, "replacement": replacement})
+            event = {"op": "supersede", "memory_id": memory_id, "replacement": replacement,
+                     "invalidated_dependents": invalidated_dependents}
+            self._append(event)
             return self.get(replacement["id"])
 
     def retract(self, memory_id: str, reason: str = "") -> Dict[str, Any]:
@@ -217,9 +285,11 @@ class MemoryLedger:
             record = self._records.get(memory_id)
             if not record:
                 raise KeyError(f"Unknown memory id: {memory_id}")
-            if record["status"] not in ("candidate", "active"):
+            if record["status"] not in ("candidate", "active", "needs_review"):
                 raise ValueError(f"Cannot retract a {record['status']} memory.")
-            self._append({"op": "retract", "memory_id": memory_id, "reason": str(reason)[:1000]})
+            event = {"op": "retract", "memory_id": memory_id, "reason": str(reason)[:1000],
+                     "invalidated_dependents": self._dependent_ids(memory_id)}
+            self._append(event)
             return self.get(memory_id)
 
     def record_feedback(self, memory_id: str, helpful: bool, source_ref: str, note: str = "") -> Dict[str, Any]:

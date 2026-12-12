@@ -126,6 +126,57 @@ def test_as_of_search_uses_validity_interval_without_matching_year_in_claim_text
     hits = ledger.search("What gateway policy applied in November 2026?", as_of="2026-11-15T12:00:00+00:00")
     assert [hit["id"] for hit in hits] == [old["id"]]
 
+def test_superseding_dependency_marks_transitive_procedures_for_review(tmp_path):
+    path = tmp_path / "memory_records.jsonl"
+    ledger = MemoryLedger(str(path))
+    provider = ledger.propose("The active inference provider is Ollama.",
+                              source_refs=["folio:provider-old"], claim_key="inference.provider")
+    ledger.confirm(provider["id"])
+    procedure = ledger.propose("Restart the active inference provider with ollama.service.",
+                               kind="procedure", source_refs=["folio:procedure"],
+                               claim_key="inference.restart", depends_on=[provider["id"]])
+    ledger.confirm(procedure["id"])
+    reminder = ledger.propose("The restart instructions are in the runbook.",
+                              source_refs=["folio:runbook"], depends_on=[procedure["id"]])
+    ledger.confirm(reminder["id"])
+
+    with pytest.raises(ValueError, match="claim that this update will invalidate"):
+        ledger.supersede(provider["id"], "The provider depends on its own procedure.",
+                         source_refs=["folio:cycle"], claim_key="inference.provider",
+                         depends_on=[procedure["id"]])
+
+    current = ledger.supersede(provider["id"], "The active inference provider is Qwen server.",
+                               source_refs=["folio:provider-new"], claim_key="inference.provider")
+
+    assert ledger.get(procedure["id"])["status"] == "needs_review"
+    assert ledger.get(reminder["id"])["status"] == "needs_review"
+    assert procedure["id"] not in {hit["id"] for hit in ledger.search("restart active inference provider")}
+    with pytest.raises(ValueError, match="dependencies are active"):
+        ledger.confirm(procedure["id"])
+
+    corrected = ledger.supersede(
+        procedure["id"], "Restart the Qwen inference provider with hermes-qwen4-q8.service.",
+        source_refs=["folio:procedure-new"], depends_on=[current["id"]]
+    )
+    assert corrected["status"] == "active"
+    assert corrected["depends_on"] == [current["id"]]
+    assert ledger.get(procedure["id"])["status"] == "superseded"
+    assert MemoryLedger(str(path)).get(reminder["id"])["status"] == "needs_review"
+
+
+def test_retracting_a_source_marks_dependent_claim_for_review(tmp_path):
+    ledger = MemoryLedger(str(tmp_path / "memory_records.jsonl"))
+    source = ledger.propose("The deployment service is alpha-daemon.", source_refs=["folio:source"])
+    ledger.confirm(source["id"])
+    dependent = ledger.propose("Restart alpha-daemon for deployment.", kind="procedure",
+                               source_refs=["folio:procedure"], depends_on=[source["id"]])
+    ledger.confirm(dependent["id"])
+
+    ledger.retract(source["id"], "The provider claim was withdrawn.")
+
+    assert ledger.get(dependent["id"])["status"] == "needs_review"
+    assert ledger.search("restart alpha-daemon") == []
+
 def test_claim_key_conflicts_require_explicit_supersession(tmp_path):
     ledger = MemoryLedger(str(tmp_path / "memory_records.jsonl"))
     first = ledger.propose("The active provider is llama.cpp", source_refs=["folio:one"],

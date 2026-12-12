@@ -53,6 +53,7 @@ def _build_case(memory: TheLibraryMemory, case: dict[str, Any], distractor_count
                 confidence=op.get("confidence", 0.8), valid_from=op.get("valid_from"),
                 valid_until=op.get("valid_until"), tags=op.get("tags", []),
                 claim_key=op.get("claim_key"),
+                depends_on=[claim_ids[key] for key in op.get("depends_on", [])],
             )
             claim_ids[op["key"]] = record["id"]
             if op.get("confirm", True):
@@ -66,6 +67,8 @@ def _build_case(memory: TheLibraryMemory, case: dict[str, Any], distractor_count
                 confidence=op.get("confidence", 0.9), valid_from=op.get("valid_from"),
                 valid_until=op.get("valid_until"), tags=op.get("tags"),
                 claim_key=op.get("claim_key"),
+                depends_on=([claim_ids[key] for key in op.get("depends_on", [])]
+                            if "depends_on" in op else None),
             )
             claim_ids[op["key"]] = record["id"]
         elif action == "retract":
@@ -122,6 +125,8 @@ def evaluate(cases: dict[str, Any], top_k: int = 5) -> dict[str, Any]:
             recent_keys = insertion_order[-top_k:]
             candidate_keys = [op["key"] for op in case.get("claim_ops", [])
                               if op["op"] == "propose" and not op.get("confirm", True)]
+            review_keys = [key for key, record_id in claim_ids.items()
+                           if memory.ledger.get(record_id).get("status") == "needs_review"]
             row = {
                 "case_id": case["id"],
                 "category": case.get("category", "unspecified"),
@@ -135,6 +140,7 @@ def evaluate(cases: dict[str, Any], top_k: int = 5) -> dict[str, Any]:
                 "claim_keys_at_k": claim_keys,
                 "claim_source_recall": _recall(expected_claims, claim_keys),
                 "forbidden_claim_exposure": sorted(set(forbidden_claims) & set(claim_keys)),
+                "needs_review_claim_keys": review_keys,
                 "candidate_withheld": all(key not in claim_keys for key in candidate_keys) if candidate_keys else None,
                 "injection_expected_text": injection_expect,
                 "injection_text_recovered": expected_found if injection_expect else None,
@@ -159,6 +165,7 @@ def evaluate(cases: dict[str, Any], top_k: int = 5) -> dict[str, Any]:
         "any_forbidden_episode_exposure_rate": round(sum(bool(r["forbidden_episode_exposure"]) for r in rows) / max(len(rows), 1), 3),
         "any_forbidden_claim_exposure_rate": round(sum(bool(r["forbidden_claim_exposure"]) for r in rows) / max(len(rows), 1), 3),
         "candidate_quarantine_rate": round(sum(r["candidate_withheld"] for r in rows if r["candidate_withheld"] is not None) / max(sum(r["candidate_withheld"] is not None for r in rows), 1), 3),
+        "needs_review_dependency_cases": sum(bool(r["needs_review_claim_keys"]) for r in rows),
         "unanswerable_false_retrievals": sum(bool(r.get("false_retrieval")) for r in rows),
         "most_recent_k_unanswerable_false_retrievals": sum(
             bool(r["recent_k_false_retrieval"]) for r in rows if not r["answerable"]

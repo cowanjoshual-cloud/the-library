@@ -1214,7 +1214,8 @@ class MemoryPanel(BasePanel):
                 record = ledger.propose(data.get("content") or query, kind=data.get("type", "fact"),
                                        source_refs=refs, confidence=data.get("confidence", 0.5),
                                        valid_from=data.get("valid_from"), valid_until=data.get("valid_until"),
-                                       tags=data.get("tags", []), claim_key=data.get("claim_key"))
+                                       tags=data.get("tags", []), claim_key=data.get("claim_key"),
+                                       depends_on=data.get("depends_on", []))
             except (TypeError, ValueError) as exc:
                 return {"origin": "memory", "status": "error", "data": {"error": str(exc)}}
             return {"origin": "memory", "status": "success", "data": {"record": record, "result": record},
@@ -1225,7 +1226,7 @@ class MemoryPanel(BasePanel):
             except (KeyError, ValueError) as exc:
                 return {"origin": "memory", "status": "error", "data": {"error": str(exc)}}
             return {"origin": "memory", "status": "success", "data": {"record": record, "result": record},
-                    "functioning": "Confirmed a candidate memory; the original evidence remains linked."}
+                    "functioning": "Confirmed or reconfirmed a memory after checking its dependencies; source evidence remains linked."}
         if action == "memory_supersede":
             try:
                 refs = data.get("source_refs")
@@ -1235,7 +1236,8 @@ class MemoryPanel(BasePanel):
                                           kind=data.get("type"), source_refs=refs,
                                           confidence=data.get("confidence", 0.8),
                                           valid_from=data.get("valid_from"), valid_until=data.get("valid_until"),
-                                          tags=data.get("tags"), claim_key=data.get("claim_key"))
+                                          tags=data.get("tags"), claim_key=data.get("claim_key"),
+                                          depends_on=data.get("depends_on"))
             except (KeyError, TypeError, ValueError) as exc:
                 return {"origin": "memory", "status": "error", "data": {"error": str(exc)}}
             return {"origin": "memory", "status": "success", "data": {"record": record, "result": record},
