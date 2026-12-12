@@ -679,6 +679,13 @@ async function send(){
     }
     if(final){
       addBubble(final.final_answer||'(no answer)','assist','');
+      if(final.memory_candidate){
+        const m=final.memory_candidate;
+        const state=m.already_recorded?'already has a matching record':'candidate created';
+        addBubble('Memory '+state+' ('+m.type+'). It stays out of normal recall until you confirm it in the Memory panel. ID: '+m.id,'assist','Memory review');
+      } else if(final.memory_capture_error){
+        addBubble('The folio was saved, but the memory candidate could not be recorded: '+final.memory_capture_error,'assist','Memory review');
+      }
       const chain=document.createElement('div');chain.className='chain';
       chain.innerHTML='<div class="chain-title" style="display:flex;justify-content:space-between;align-items:center"><span>Pipeline · '+(final.steps_count||0)+' steps</span><a href="#" onclick="viewEntry(\''+esc(final.entry_id)+'\');return false;" style="color:var(--accent);font-size:11px;text-transform:none">📄 View Markdown Folio</a></div><div class="chain-nodes"></div>';
       const nodes=chain.querySelector('.chain-nodes');

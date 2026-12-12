@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sys
 from typing import Dict, Any, Optional
 
@@ -106,6 +107,48 @@ class TheLibrary:
     # -------------------------------------------------------------
     # Core Processing Loop: The Library Entry Lifecycle
     # -------------------------------------------------------------
+    @staticmethod
+    def _explicit_memory_request(user_input: str) -> Optional[str]:
+        """Return content only for unambiguous, user-authored memory commands."""
+        text = str(user_input or "").strip()
+        patterns = (
+            r"^(?:please\s+)?remember\s+that\s+(.+)$",
+            r"^(?:please\s+)?remember\s+this:\s*(.+)$",
+            r"^(?:please\s+)?save\s+(?:this|that)\s+to\s+memory:\s*(.+)$",
+        )
+        for pattern in patterns:
+            match = re.match(pattern, text, flags=re.IGNORECASE | re.DOTALL)
+            if match:
+                content = match.group(1).strip().strip("\"' ")
+                return content or None
+        return None
+
+    @staticmethod
+    def _memory_content_key(content: str) -> str:
+        return " ".join(str(content or "").casefold().split())
+
+    def _capture_explicit_memory_candidate(self, user_input: str, entry_id: str) -> Optional[Dict[str, Any]]:
+        content = self._explicit_memory_request(user_input)
+        ledger = getattr(self.memory, "ledger", None)
+        if not content or ledger is None:
+            return None
+        key = self._memory_content_key(content)
+        for record in ledger.list():
+            if record.get("status") in {"candidate", "active"} and self._memory_content_key(record.get("content")) == key:
+                return {"id": record["id"], "content": record["content"], "type": record["type"],
+                        "status": record["status"], "already_recorded": True}
+        kind = "preference" if re.match(
+            r"^(?:i\s+(?:prefer|like|dislike|hate|want\s+to\s+be\s+called)|"
+            r"my\s+preference\s+is|please\s+call\s+me|(?:do\s+not|don't)\s+call\s+me)\b",
+            content, flags=re.IGNORECASE
+        ) else "fact"
+        record = ledger.propose(
+            content=content, kind=kind, source_refs=[f"folio:{entry_id}"],
+            confidence=0.9, tags=["explicit-user-request"]
+        )
+        return {"id": record["id"], "content": record["content"], "type": record["type"],
+                "status": record["status"], "already_recorded": False}
+
     def process_input(self, session_name: str, user_input: str, model: Optional[str] = None) -> Dict[str, Any]:
         """
         Processes user input following The Library's architecture:
@@ -178,6 +221,14 @@ class TheLibrary:
 
         # Persist the final folio and coalesce background index/compilation work.
         entry_md_path = self.memory.save_entry(entry)
+        memory_candidate = None
+        memory_capture_error = None
+        try:
+            memory_candidate = self._capture_explicit_memory_candidate(user_input, entry.id)
+        except Exception as exc:
+            # A ledger problem must not turn a completed chat into a failed request.
+            print(f" [Library] Explicit memory capture failed ({type(exc).__name__}): {exc}")
+            memory_capture_error = "The folio was saved, but the candidate could not be recorded."
         self.librarian.schedule_maintenance(self.document_rag)
         print(f" [Library] Folio completed & saved to: {entry_md_path}")
 
@@ -206,6 +257,10 @@ class TheLibrary:
             "panel_trace": panel_trace,
             "markdown_content": entry.to_markdown()
         }
+        if memory_candidate:
+            result["memory_candidate"] = memory_candidate
+        if memory_capture_error:
+            result["memory_capture_error"] = memory_capture_error
         # Surface the raw panel output alongside the synthesized answer so the
         # user can see exactly what the panels produced (full transparency).
         if coord_result.get("raw_final"):

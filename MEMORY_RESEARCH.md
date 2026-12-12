@@ -18,7 +18,7 @@ The Library should remember useful history without turning every old interaction
 2. `document_rag.py` indexes files in SQLite and uses FTS5 when available, with a lexical fallback.
 3. `memory.py` builds a lightweight TF-IDF index over folios and a legacy weighted graph. The persisted graph contains dense, broad associations and is no longer traversed by ordinary recall. New broad tag-based graph links are disabled; explicit traversal of existing legacy edges remains experimental and may be noisy. Graph edges are not a fact store.
 4. Ordinary episode recall is read-only. Ranking is based mainly on query match; access frequency and graph activation no longer make unrelated records appear relevant. A small recency tie-break remains, with a larger recency signal for explicitly temporal requests.
-5. `memory_ledger.py` provides source-linked claims with candidate, active, superseded, and retracted states, temporal bounds, and explicit feedback. It is a manual curation path. A runtime ledger file is not present by default, and there is no automatic claim extraction or task-outcome learning loop yet.
+5. `memory_ledger.py` provides source-linked claims with candidate, active, superseded, and retracted states, temporal bounds, and explicit feedback. `main.py` now captures only unambiguous user commands (“remember that …”, “remember this: …”, or “save this to memory: …”) as candidates linked to the completed folio; ordinary statements are not extracted, duplicate active/candidate text is reused, and promotion remains an explicit Memory-panel action. There is still no model-based extraction or task-outcome learning loop. A runtime ledger file is created only when a candidate or another ledger operation is written.
 6. `retrieval_eval.py` is a title lookup diagnostic over sampled folios. Its source-at-k and title-family indicators do not measure answer correctness, decision quality, or whether the memory caused an improvement. It must not be presented as a general memory benchmark.
 
 ## Proposed architecture
@@ -32,7 +32,7 @@ Keep one open Library and four distinct memory records, all traceable to origina
 | Procedure | Conditions, steps, and observed outcomes for a reusable action | Promote only after repeated, independently evidenced success; keep failures and applicability bounds |
 | Intention | A deferred action, trigger, deadline, and completion state | Keep open until completed, cancelled, or expired; query when a trigger is reached |
 
-The first code step adds optional explicit `claim_key` slots to the typed ledger. Confirmation rejects a second active record with the same key and an overlapping validity interval; updating a value can go through supersession, which keeps the former value available for historical queries. No key is inferred automatically, so old ledger records remain compatible and arbitrary natural-language matches do not create false conflicts.
+Implemented: optional `claim_key` slots, ISO validity checks, and overlap-aware conflict rejection on confirmation. Updating a claim can go through supersession, which keeps the former value available for historical queries. No key is inferred automatically, so old ledger records remain compatible and arbitrary natural-language matches do not create false conflicts.
 
 Retrieval should use an intent gate, then search only the relevant channels. Exact historical questions should prefer episodes; “what is current” questions should consult active claims and validity; “how did we do this” questions should use verified procedures; deadlines should query intentions. The result should be a small evidence bundle with source IDs and dates. If two active claims conflict or evidence is weak, the reader should disclose that and seek more evidence rather than silently pick one.
 
@@ -40,13 +40,13 @@ Retrieval should use an intent gate, then search only the relevant channels. Exa
 
 The current title diagnostic is insufficient. A project-grade evaluation should include paired cases where changing one historical fact changes the right answer or action, time updates and false stale premises, retraction/forget requests, repeated similar tasks with different outcomes, and procedural reuse with applicability changes. Measure retrieval evidence precision/recall separately from final answer or action accuracy. Compare at least no memory, recent-history replay, raw-folio retrieval, and typed-ledger retrieval under the same model and prompt. Include multiple seeds and token/latency cost; report uncertainty and failures, not only a best score.
 
-On the inspected host, a separate model service is already using the GPU. The Library's completion gateway currently targets Ollama and does not connect to that active authenticated OpenAI-compatible endpoint. Do not run model-based evaluation until provider configuration is integrated; retrieval changes remain CPU-only. This work does not start another model or change GPU or host-access settings.
+On the inspected P920, the host has two Xeon Gold 6148 CPUs (80 logical CPUs total), 128 GiB RAM, and an RTX 3090 with 24 GiB VRAM. The Library's folio TF-IDF and document SQLite/FTS retrieval are CPU and storage work; the existing retrieval path does not use GPU memory. A separate model service is already using the GPU, but the Library's completion gateway currently targets Ollama and does not connect to that active authenticated OpenAI-compatible endpoint. This means the active P920 model cannot yet be used for controlled Library memory evaluation through its normal gateway. Do not launch a second model for this work or change GPU, power, or host-access settings.
 
 ## Work sequence
 
-1. Preserve folios as the source of truth and keep normal recall read-only.
-2. Make episode scoring deterministic and query-led; remove accidental duplicate-index drift and title-based episode collapse.
-3. Finish claim slots, validity checks, provenance review, and conflict handling.
-4. Add explicit candidate extraction from completed folios only after it can quote source spans and identify uncertainty; do not auto-confirm guesses.
-5. Build the paired temporal/counterfactual and procedure-use benchmark before adding embeddings, a richer graph, or learned memory policies.
-6. Add procedure and intention records only when their extraction, lifecycle, and evaluation can be implemented end-to-end.
+1. **Implemented:** preserve folios as the source of truth and keep ordinary recall read-only.
+2. **Implemented:** make episode scoring query-led; fix duplicate-index drift and stop collapsing similar dated episodes.
+3. **Implemented:** add optional claim slots, temporal checks, provenance references, and conflict handling.
+4. **Implemented:** recognize only explicit memory commands and create linked candidates after folio completion; no inferred extraction or automatic confirmation.
+5. **Next:** build paired temporal/counterfactual and procedure-use evaluation. The existing title lookup diagnostic is inadequate for choosing more complex retrieval machinery.
+6. **Later:** add verified procedures and intentions with tested applicability, lifecycle, and outcomes.
