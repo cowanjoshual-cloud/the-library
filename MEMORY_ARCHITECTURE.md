@@ -51,6 +51,12 @@ The index is a retrieval layer, not the authoritative record. Original files rem
 
 Open gateway and self-modification behavior are enabled by default. The Library operates with the permissions of its host process and can use filesystem, shell, code, and other registered capabilities. Setting LIBRARY_OPEN_ACCESS=0 or LIBRARY_ALLOW_OUTSIDE_PROJECT=0 opts into project-only behavior; neither setting is the default.
 
+## Retrieval evidence handoff
+
+The episode index stores full-document term statistics while graph nodes keep a short display excerpt. Recall uses the full indexed vocabulary for eligibility and ranking; the short excerpt is not the complete evidence. When returning evidence to a model, The Library reads the source folio and extracts a bounded passage around query terms, retaining the folio ID and timestamp. This keeps prompt evidence compact without silently losing a relevant fact that appears later in a long folio.
+
+The current diagnostic harness exercises episode and claim retrieval, time-bounded claims, candidate/retracted states, procedure applicability, multi-episode evidence, unanswerable questions, and query-centered prompt injection. It remains synthetic and retrieval-focused. The normal agent's answer/action quality still needs model-backed paired evaluation.
+
 ## Recovery and evolution
 
 Markdown folios and JSON snapshots provide human-readable and resumable records. Graph state and the SQLite index can be rebuilt from source files. Archived folios remain indexed and searchable after restart; pruning moves them to a lower storage tier rather than removing them from retrieval. Soul text and the self-editing guide are ordinary versioned files loaded at runtime, so edits apply on the next transition. Backups, compile checks, module reloads, and Git snapshots remain available through the self-modifier machinery.

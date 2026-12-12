@@ -175,6 +175,16 @@ The Soul panel reloads the Library identity and self-editing guide at every tran
 These diagnostics make retrieval behavior visible without calling a model. They are small engineering checks, not general memory benchmarks.
 
 ```bash
+# Task-level evidence, temporal-state, quarantine, abstention, and injection checks
+python3 evals/agentic_memory_eval.py --top-k 5
+
+# Paired stale-decision retrieval diagnostic
+python3 decision_eval.py --top-k 5
+```
+
+The task-level report separates episode-source recall from typed-claim recall, stale-source exposure, candidate quarantine, and whether a query-specific evidence span reaches the prompt budget. It uses synthetic fixtures and does not measure model reasoning or task success.
+
+```bash
 # Title lookup diagnostic over saved folios
 python3 retrieval_eval.py --limit 20 --top-k 5
 

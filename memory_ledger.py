@@ -271,6 +271,12 @@ class MemoryLedger:
             text = " ".join([record["content"], record["type"], *record.get("tags", [])])
             haystack = set(_tokens(text))
             query_numbers = {token for token in query_tokens if any(char.isdigit() for char in token)}
+            if as_of:
+                # An explicit as_of parameter already supplies the temporal
+                # constraint; a year mentioned in the question is not a value
+                # that must also occur in the claim text.
+                query_numbers = {token for token in query_numbers
+                                 if not re.fullmatch(r"(?:19|20|21)\d{2}", token)}
             record_numbers = {token for token in haystack if any(char.isdigit() for char in token)}
             if query_numbers and not query_numbers.intersection(record_numbers):
                 continue

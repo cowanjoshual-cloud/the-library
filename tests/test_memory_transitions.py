@@ -116,3 +116,33 @@ def test_stateless_request_through_real_panels(tmp_path, monkeypatch):
     snapshot = json.loads(Path(result["markdown_path"]).with_suffix(".json").read_text())
     assert snapshot["status"] == "completed"
     assert snapshot["working_context"]["event"] == "entry_complete"
+
+
+def test_recall_and_injection_find_evidence_after_legacy_excerpt_limit(tmp_path):
+    memory = TheLibraryMemory(str(tmp_path / "library"))
+    filler = "Routine maintenance heartbeat contains no alert. " * 24
+    fact = "The orchard indicator status color code is violet-73."
+    entry = memory.create_entry(filler + fact, title="Routine status log")
+    entry.complete(synthesis="Saved the complete status log.")
+    memory.save_entry(entry)
+
+    hits = memory.recall("What is the status color code for the orchard indicator?", top_k=3)
+    assert hits[0]["entry_id"] == entry.id
+    snippets = memory.recall_for_injection(
+        "What is the status color code for the orchard indicator?", top_k=3, max_snippet_len=120
+    )
+    assert fact.casefold() in snippets[0]["text"].casefold()
+    assert len(snippets[0]["text"]) <= 120
+
+    class CaptureGateway:
+        prompt = ""
+        def execute(self, panel_id, action, params):
+            self.prompt = params["prompt"]
+            return {"response": "The indicator code is violet-73."}
+
+    from panels import MemoryPanel
+    gateway = CaptureGateway()
+    answer = MemoryPanel(memory, gateway)._answer("What is the status color code for the orchard indicator?",
+                                                   hits, [], claims=[])
+    assert answer == "The indicator code is violet-73."
+    assert fact.casefold() in gateway.prompt.casefold()

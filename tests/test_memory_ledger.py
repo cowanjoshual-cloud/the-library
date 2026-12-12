@@ -114,6 +114,18 @@ def test_returned_records_cannot_mutate_the_live_memory_projection(tmp_path):
     assert MemoryLedger(str(tmp_path / "memory_records.jsonl")).get(candidate["id"]) == stored
 
 
+def test_as_of_search_uses_validity_interval_without_matching_year_in_claim_text(tmp_path):
+    ledger = MemoryLedger(str(tmp_path / "memory_records.jsonl"))
+    old = ledger.propose("The active gateway policy is project-only access.",
+                         source_refs=["folio:old"], claim_key="gateway.policy",
+                         valid_from="2026-09-01T00:00:00+00:00")
+    ledger.confirm(old["id"])
+    ledger.supersede(old["id"], "The active gateway policy is open host access.",
+                     source_refs=["folio:new"], valid_from="2026-12-01T00:00:00+00:00")
+
+    hits = ledger.search("What gateway policy applied in November 2026?", as_of="2026-11-15T12:00:00+00:00")
+    assert [hit["id"] for hit in hits] == [old["id"]]
+
 def test_claim_key_conflicts_require_explicit_supersession(tmp_path):
     ledger = MemoryLedger(str(tmp_path / "memory_records.jsonl"))
     first = ledger.propose("The active provider is llama.cpp", source_refs=["folio:one"],

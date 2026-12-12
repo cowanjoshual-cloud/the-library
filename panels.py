@@ -114,8 +114,11 @@ class PromptOptimizerPanel(BasePanel):
                 if len(injected_memory) >= 3:
                     break
                 eid = n.get("entry_id") or n.get("id", "node")
-                txt = n.get("content") or n.get("summary") or n.get("prompt") or ""
-                clean_text = " ".join(str(txt).split())[:180]
+                if self.memory and hasattr(self.memory, "evidence_text"):
+                    clean_text = self.memory.evidence_text(n, raw_text, 180)
+                else:
+                    txt = n.get("content") or n.get("summary") or n.get("prompt") or ""
+                    clean_text = " ".join(str(txt).split())[:180]
                 if clean_text and not any(m["entry_id"] == eid for m in injected_memory):
                     injected_memory.append({"entry_id": eid, "text": clean_text})
 
@@ -131,8 +134,11 @@ class PromptOptimizerPanel(BasePanel):
                         nodes = self.memory.recall(raw_text, top_k=2, depth=0, reinforce=False)
                         for n in nodes:
                             eid = n.get("entry_id") or n.get("id", "node")
-                            txt = n.get("content") or n.get("summary") or ""
-                            clean_text = " ".join(str(txt).split())[:180]
+                            if hasattr(self.memory, "evidence_text"):
+                                clean_text = self.memory.evidence_text(n, raw_text, 180)
+                            else:
+                                txt = n.get("content") or n.get("summary") or ""
+                                clean_text = " ".join(str(txt).split())[:180]
                             if clean_text and not any(m["entry_id"] == eid for m in injected_memory):
                                 injected_memory.append({"entry_id": eid, "text": clean_text})
                 except Exception as e:
@@ -1131,10 +1137,13 @@ class MemoryPanel(BasePanel):
         self.memory, self.gateway, self.document_rag = memory, gateway, document_rag
         self._working = []
 
-    def _format_hits(self, memories, documents, claims=None):
+    def _format_hits(self, memories, documents, claims=None, query=""):
         lines = []
         for item in memories:
-            lines.append(f"- Memory {item.get('entry_id') or item.get('id', '?')}: {str(item.get('content') or item.get('summary') or '')[:260]}")
+            body = (self.memory.evidence_text(item, query, 260)
+                    if query and self.memory and hasattr(self.memory, "evidence_text")
+                    else str(item.get("content") or item.get("summary") or "")[:260])
+            lines.append(f"- Memory {item.get('entry_id') or item.get('id', '?')}: {body}")
         for item in claims or []:
             refs = ", ".join(item.get("source_refs", []))
             lines.append(f"- Curated {item.get('type', 'memory')} [{item.get('id')}]: {item.get('content')} (sources: {refs})")
@@ -1145,9 +1154,11 @@ class MemoryPanel(BasePanel):
     def _answer(self, query, memories, documents, soul_context="", claims=None):
         evidence = []
         for item in memories:
-            body = item.get("content") or item.get("summary") or item.get("title") or ""
+            body = (self.memory.evidence_text(item, query, 700)
+                    if self.memory and hasattr(self.memory, "evidence_text")
+                    else str(item.get("content") or item.get("summary") or item.get("title") or "")[:700])
             if body:
-                evidence.append(f"Memory [{item.get('entry_id') or item.get('id', '?')}]: {str(body)[:700]}")
+                evidence.append(f"Memory [{item.get('entry_id') or item.get('id', '?')}]: {body}")
         for item in documents:
             evidence.append(
                 f"Document [{item.get('path') or item.get('source')}#chunk-{item.get('chunk_index', 0)}]: "
@@ -1270,7 +1281,7 @@ class MemoryPanel(BasePanel):
             answer = self._answer(query, memories, documents, data.get("soul_context", ""), claims) if action == "answer" else ""
             return {"origin": "memory", "status": "success",
                     "data": {"query": query, "results": memories, "claims": claims, "documents": documents,
-                             "answer": answer, "result": answer or self._format_hits(memories, documents, claims)},
+                             "answer": answer, "result": answer or self._format_hits(memories, documents, claims, query=query)},
                     "functioning": f"Retrieved {len(memories)} folios, {len(claims)} typed memories and {len(documents)} document passages."}
         if action == "search_documents":
             hits = self.document_rag.search(query, top_k=int(data.get("top_k", 8)), exclude_entry_id=active_id) if self.document_rag else []

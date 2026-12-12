@@ -31,3 +31,5 @@ jobs:
           tests/test_self_mod_guard.py
           tests/test_soul_panel.py
           tests/test_stateless_router.py
+      - name: Run task-level memory diagnostic
+        run: python evals/agentic_memory_eval.py --top-k 5
