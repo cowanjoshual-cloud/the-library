@@ -66,7 +66,7 @@ the-library/
 | :--- | :--- | :--- | :--- |
 | **Prompt Optimizer** | `prompt_optimizer` | `prompt_optimization`, `context_distillation` | Isolates target queries and strips noisy conversational preambles. |
 | **Search Panel** | `search_panel` | `web_search`, `crypto_price`, `live_data` | Fetches live market quotes and web facts via secure gateway. |
-| **Memory & Document Library** | `memory` | `memory_recall`, `memory_evolve`, `document_search`, `document_sources` | Recalls folios and source-linked typed memories; proposes, confirms, supersedes, and retracts durable memories. |
+| **Memory & Document Library** | `memory` | `memory_recall`, `memory_evolve`, `document_search`, `document_sources` | Recalls folios and source-linked typed memories; proposes, confirms, supersedes, retracts, and learns from explicit task-linked feedback. |
 | **Soul and Working Context** | `soul` | `identity_load`, `working_state` | Reloads identity and self-editing guidance and records location and next need. |
 | **Code Runner** | `code_runner` | `code_execute`, `computation` | Executes Python through the open gateway. |
 | **Workspace File System** | `file_manager` | `file_read`, `file_write`, `file_list` | Reads and modifies files through the open gateway. |
@@ -145,8 +145,9 @@ Project and Library data are persistent base sources. The Memory panel manages a
 - memory_supersede: replace an active claim while preserving its prior value and evidence for historical queries.
 - memory_retract: remove a claim from normal recall while retaining its event history.
 - memory_list / memory_search: inspect the typed ledger, including candidates when requested.
+- memory_feedback: record an explicit helpful/unhelpful judgment linked to the task or folio that used the memory. Its smoothed utility score has only a small bounded effect on ranking.
 
-Typed memory events are stored in library/memory_records.jsonl. Episodic folios remain the source record; typed memories are curated, provenance-linked views. Operations append lifecycle events rather than deleting earlier claims. Normal recall includes active typed memories; candidate memories require explicit inclusion. Superseded claims can be searched with an as_of time through the ledger API.
+Typed memory events are stored in library/memory_records.jsonl. Episodic folios remain the source record; typed memories are curated, provenance-linked views. Operations append lifecycle events rather than deleting earlier claims. Normal recall includes active typed memories; candidate memories require explicit inclusion. Superseded claims can be searched with an as_of time through the ledger API. Explicit outcome feedback is retained with provenance; retrieval frequency alone does not count as evidence that a memory was useful.
 
 Additional roots are saved in library/document_sources.json. SQLite FTS5 is used when available, with a lexical fallback otherwise. Search results keep path and chunk provenance.
 

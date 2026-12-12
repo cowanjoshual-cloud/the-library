@@ -1233,6 +1233,24 @@ class MemoryPanel(BasePanel):
                 return {"origin": "memory", "status": "error", "data": {"error": str(exc)}}
             return {"origin": "memory", "status": "success", "data": {"record": record, "result": record},
                     "functioning": "Retracted this memory from normal recall; its evidence and event history remain."}
+        if action == "memory_feedback":
+            helpful_value = data.get("helpful")
+            if isinstance(helpful_value, bool):
+                helpful = helpful_value
+            elif isinstance(helpful_value, str) and helpful_value.strip().lower() in ("true", "yes", "1", "helpful"):
+                helpful = True
+            elif isinstance(helpful_value, str) and helpful_value.strip().lower() in ("false", "no", "0", "unhelpful"):
+                helpful = False
+            else:
+                return {"origin": "memory", "status": "error", "data": {"error": "Set helpful to true or false."}}
+            source_ref = data.get("source_ref") or (f"folio:{active_id}" if active_id else "")
+            try:
+                record = ledger.record_feedback(str(data.get("memory_id", "")), helpful,
+                                                source_ref, data.get("note", ""))
+            except (KeyError, ValueError) as exc:
+                return {"origin": "memory", "status": "error", "data": {"error": str(exc)}}
+            return {"origin": "memory", "status": "success", "data": {"record": record, "result": record},
+                    "functioning": f"Recorded {'helpful' if helpful else 'unhelpful'} feedback linked to {source_ref}."}
         if action == "memory_list":
             records = ledger.list(status=data.get("status"), kind=data.get("type")) if ledger else []
             return {"origin": "memory", "status": "success", "data": {"records": records, "result": records},

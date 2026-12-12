@@ -73,3 +73,22 @@ def test_memory_panel_exposes_propose_confirm_and_recall(tmp_path):
     assert confirmed["data"]["record"]["status"] == "active"
     recalled = panel.execute({"action": "recall", "query": "single main branch"})
     assert recalled["data"]["claims"][0]["id"] == record["id"]
+
+
+def test_feedback_is_provenanced_and_smoothly_updates_utility(tmp_path):
+    path = tmp_path / "memory_records.jsonl"
+    ledger = MemoryLedger(str(path))
+    candidate = ledger.propose("The tool returns JSON", source_refs=["folio:source"], confidence=0.8)
+    ledger.confirm(candidate["id"])
+    with pytest.raises(ValueError, match="task or folio"):
+        ledger.record_feedback(candidate["id"], True, "")
+
+    helpful = ledger.record_feedback(candidate["id"], True, "folio:task-1", "Used successfully")
+    assert helpful["utility"] == {
+        "helpful": 1, "unhelpful": 0, "count": 1, "score": 0.6667,
+        "last_feedback_at": helpful["utility"]["last_feedback_at"],
+    }
+    mixed = ledger.record_feedback(candidate["id"], False, "folio:task-2", "Stale for this version")
+    assert mixed["utility"]["count"] == 2
+    assert mixed["utility"]["score"] == 0.5
+    assert len(MemoryLedger(str(path)).get(candidate["id"])["feedback_events"]) == 2

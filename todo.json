@@ -1,5 +1,5 @@
 {
-  "current_phase": "Evidence-backed typed memory and reversible provenance (phase 1 complete)",
+  "current_phase": "Evidence-backed typed memory with provenance-linked outcome feedback (phase 2 foundation complete)",
   "tasks": [
     {
       "id": 1,
@@ -163,8 +163,13 @@
     },
     {
       "id": 33,
-      "description": "Add hybrid semantic and lexical retrieval, outcome-based utility signals, and multi-trajectory memory benchmarks.",
+      "description": "Add hybrid semantic and lexical retrieval, causal/action memory links, and multi-trajectory memory benchmarks.",
       "status": "planned"
+    },
+    {
+      "id": 34,
+      "description": "Record explicit task-linked helpful/unhelpful memory feedback with smoothed, bounded utility ranking.",
+      "status": "completed"
     }
   ]
 }

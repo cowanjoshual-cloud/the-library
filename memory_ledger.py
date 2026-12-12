@@ -97,6 +97,20 @@ class MemoryLedger:
         elif op == "retract":
             record = self._records[event["memory_id"]]
             record.update(status="retracted", retraction_reason=event.get("reason", ""), updated_at=event["at"])
+        elif op == "feedback":
+            record = self._records[event["memory_id"]]
+            utility = record.setdefault("utility", {"helpful": 0, "unhelpful": 0, "count": 0, "score": 0.5})
+            key = "helpful" if event["helpful"] else "unhelpful"
+            utility[key] += 1
+            utility["count"] += 1
+            # Beta(1,1) smoothing prevents one early rating from dominating.
+            utility["score"] = round((utility["helpful"] + 1) / (utility["count"] + 2), 4)
+            utility["last_feedback_at"] = event["at"]
+            record.setdefault("feedback_events", []).append({
+                "at": event["at"], "helpful": event["helpful"],
+                "source_ref": event["source_ref"], "note": event.get("note", ""),
+            })
+            record["updated_at"] = event["at"]
         else:
             raise ValueError(f"Unknown memory event operation: {op}")
 
@@ -171,6 +185,22 @@ class MemoryLedger:
             self._append({"op": "retract", "memory_id": memory_id, "reason": str(reason)[:1000]})
             return self.get(memory_id)
 
+    def record_feedback(self, memory_id: str, helpful: bool, source_ref: str, note: str = "") -> Dict[str, Any]:
+        if not isinstance(helpful, bool):
+            raise ValueError("Feedback must be explicitly helpful or unhelpful.")
+        source_ref = str(source_ref or "").strip()
+        if not source_ref:
+            raise ValueError("Feedback must link to the task or folio that used this memory.")
+        with self._lock:
+            record = self._records.get(memory_id)
+            if not record:
+                raise KeyError(f"Unknown memory id: {memory_id}")
+            if record["status"] != "active":
+                raise ValueError("Feedback can only be recorded for an active memory.")
+            self._append({"op": "feedback", "memory_id": memory_id, "helpful": helpful,
+                          "source_ref": source_ref, "note": str(note or "")[:1000]})
+            return self.get(memory_id)
+
     def get(self, memory_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
             record = self._records.get(memory_id)
@@ -211,7 +241,11 @@ class MemoryLedger:
             if not overlap:
                 continue
             phrase_bonus = 0.25 if query.casefold().strip() in record["content"].casefold() else 0.0
-            record["recall_score"] = round((overlap / len(query_tokens)) + phrase_bonus, 4)
+            utility_score = record.get("utility", {}).get("score", 0.5)
+            confidence_signal = (record.get("confidence", 0.5) - 0.5) * 0.1
+            utility_signal = (utility_score - 0.5) * 0.1
+            record["recall_score"] = round((overlap / len(query_tokens)) + phrase_bonus
+                                            + confidence_signal + utility_signal, 4)
             results.append(record)
         results.sort(key=lambda item: (item["recall_score"], item.get("confidence", 0.0), item.get("updated_at", "")), reverse=True)
         return results[:max(0, min(int(top_k), 100))]
