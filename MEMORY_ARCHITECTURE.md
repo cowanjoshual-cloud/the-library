@@ -9,7 +9,8 @@ Project and Library data are persistent base knowledge. Other locations can be i
 ## Memory layers
 
 - **Working state:** current folio, last step, current panel, next need, and retrieved context. Soul reloads the versioned identity and self-editing guide each transition and writes a current snapshot plus a per-folio journal.
-- **Episodic records:** every request is stored as an atomic JSON sidecar and readable Markdown folio. The folio is created before retrieval and updated after router decisions, prompt preparation, dispatches, panel results, and completion.
+- **Episodic records:** every request is stored as an atomic JSON sidecar and readable Markdown folio. The folio is created before retrieval and updated after router decisions, prompt preparation, dispatches, panel results, and completion. These records are the evidence ledger and remain the durable source record.
+- **Typed memory ledger:** `library/memory_records.jsonl` stores provenance-linked facts, preferences, project state, decisions, goals, and procedures as append-only lifecycle events. A proposal remains a candidate until confirmed. Superseding or retracting a claim changes normal recall but preserves its source references and history. The ledger projection can be rebuilt by replaying its events.
 - **Associative memory:** the time-aware graph links episodic records and compiled nodes. Recall ranks evidence and follows weighted associations while preserving folio IDs.
 - **Compiled knowledge:** the Librarian periodically synthesizes linked folios into reusable articles. It asks the configured model to distinguish records, inference, disagreement, and open questions; source folio references remain attached. A deterministic, source-rich article remains as a fallback.
 - **Document retrieval:** an incremental SQLite index stores source paths, chunk ordinals, titles, and text. FTS5 is used when available, with a lexical fallback. Search results keep source provenance.
@@ -55,3 +56,9 @@ Open gateway and self-modification behavior are enabled by default. The Library 
 Markdown folios and JSON snapshots provide human-readable and resumable records. Graph state and the SQLite index can be rebuilt from source files. Soul text and the self-editing guide are ordinary versioned files loaded at runtime, so edits apply on the next transition. Backups, compile checks, module reloads, and Git snapshots remain available through the self-modifier machinery.
 
 Update this document, LIBRARIAN_SOUL.md, LIBRARIAN_SELF_GUIDE.md, tests, and source-management documentation together when behavior changes.
+
+## Typed memory lifecycle (initial implementation)
+
+The Memory panel can propose a typed record only when it has at least one source reference. New records start as candidates, so unreviewed extractions do not enter ordinary recall. Confirmation promotes a candidate. Supersession appends a replacement and marks the earlier record as superseded; an `as_of` query can still retrieve the earlier value during its validity period. Retraction removes a record from ordinary recall without deleting its history.
+
+Normal `recall` and `answer` include active typed memories alongside folios and document passages. Records carry their source references, type, confidence, tags, and optional validity bounds. This first slice uses local lexical matching for typed claims; semantic embeddings, causal/action graphs, outcome-based utility learning, and a dedicated cross-session evaluation set remain future work. Open host access and existing gateway capabilities are unchanged.

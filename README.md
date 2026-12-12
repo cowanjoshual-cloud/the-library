@@ -44,6 +44,7 @@ The Router is an autonomous reasoning coordinator:
 the-library/
 ├── main.py                 # Central orchestrator: 'TheLibrary' agent and interactive CLI
 ├── memory.py               # Durable JSON/Markdown folios and episodic graph memory
+├── memory_ledger.py        # Provenance-linked typed memories and reversible lifecycle events
 ├── document_rag.py         # Incremental SQLite FTS5 / lexical source retrieval
 ├── soul.py                 # Dynamic identity and per-panel working state
 ├── router_dynamic.py       # Fresh stateless routing with write-before-read checkpoints
@@ -65,7 +66,7 @@ the-library/
 | :--- | :--- | :--- | :--- |
 | **Prompt Optimizer** | `prompt_optimizer` | `prompt_optimization`, `context_distillation` | Isolates target queries and strips noisy conversational preambles. |
 | **Search Panel** | `search_panel` | `web_search`, `crypto_price`, `live_data` | Fetches live market quotes and web facts via secure gateway. |
-| **Memory & Document Library** | `memory` | `memory_recall`, `document_search`, `document_sources` | Answers from memory and indexed files; manages persistent roots and one-off paths. |
+| **Memory & Document Library** | `memory` | `memory_recall`, `memory_evolve`, `document_search`, `document_sources` | Recalls folios and source-linked typed memories; proposes, confirms, supersedes, and retracts durable memories. |
 | **Soul and Working Context** | `soul` | `identity_load`, `working_state` | Reloads identity and self-editing guidance and records location and next need. |
 | **Code Runner** | `code_runner` | `code_execute`, `computation` | Executes Python through the open gateway. |
 | **Workspace File System** | `file_manager` | `file_read`, `file_write`, `file_list` | Reads and modifies files through the open gateway. |
@@ -125,7 +126,7 @@ The gateway and self-modifier are open by default. Project-only behavior is an e
 
 The GUI binds to 127.0.0.1:8765 by default. Set LIBRARY_GUI_HOST=0.0.0.0 only when you intend to expose it through your network and have arranged access controls.
 
-Python and shell commands run with the host user's privileges. Their gateway switches inherit the current open access mode unless explicitly set. Switching open access off at runtime requires a restart to restore it. These controls do not isolate self-modifying code. Keep the unauthenticated GUI private.
+Python and shell commands run with the host user's privileges. Their gateway switches inherit the current open access mode unless explicitly set. Open access can be switched off and back on at runtime. These controls do not isolate self-modifying code. Keep the unauthenticated GUI private.
 
 ### Memory and document sources
 
@@ -138,7 +139,14 @@ Project and Library data are persistent base sources. The Memory panel manages a
 - remove_source: stop tracking a non-base root and remove indexed content not covered by another active root.
 - index_path: index a file or directory; set add_root=true to keep a directory watched.
 - search_documents: search indexed documents with source paths and chunk references.
-- answer: synthesize a response from episodic memory and document evidence with citations.
+- answer: synthesize a response from episodic memory, typed memories, and document evidence with citations.
+- memory_propose: create a candidate fact, preference, project state, decision, goal, or procedure. It must link to at least one source reference and stays out of normal recall until confirmed.
+- memory_confirm: promote a candidate into active recall.
+- memory_supersede: replace an active claim while preserving its prior value and evidence for historical queries.
+- memory_retract: remove a claim from normal recall while retaining its event history.
+- memory_list / memory_search: inspect the typed ledger, including candidates when requested.
+
+Typed memory events are stored in library/memory_records.jsonl. Episodic folios remain the source record; typed memories are curated, provenance-linked views. Operations append lifecycle events rather than deleting earlier claims. Normal recall includes active typed memories; candidate memories require explicit inclusion. Superseded claims can be searched with an as_of time through the ledger API.
 
 Additional roots are saved in library/document_sources.json. SQLite FTS5 is used when available, with a lexical fallback otherwise. Search results keep path and chunk provenance.
 

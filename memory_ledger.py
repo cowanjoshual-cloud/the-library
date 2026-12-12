@@ -1,0 +1,221 @@
+"""Evidence-backed, append-only long-term memory records.
+
+The folio archive remains the source record. This ledger stores curated,
+typed claims as reversible events with links back to those source records.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+import threading
+import uuid
+from typing import Any, Dict, Iterable, List, Optional
+
+_MEMORY_TYPES = {"fact", "preference", "project_state", "decision", "goal", "procedure"}
+
+
+def _now() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+
+def _parse_time(value: str) -> dt.datetime:
+    parsed = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.astimezone(dt.timezone.utc)
+
+
+def _tokens(text: str) -> List[str]:
+    return list(dict.fromkeys(re.findall(r"[\w]{2,}", (text or "").casefold())))
+
+
+class MemoryLedger:
+    """Curated memories with provenance and explicit, auditable lifecycles.
+
+    Events are appended to JSONL; records are a rebuildable projection. No
+    operation deletes history. Retraction and supersession affect retrieval,
+    while the original event and its evidence links remain inspectable.
+    """
+
+    def __init__(self, path: str):
+        self.path = os.path.abspath(path)
+        self._lock = threading.RLock()
+        self._events: List[Dict[str, Any]] = []
+        self._records: Dict[str, Dict[str, Any]] = {}
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        self._load()
+
+    def _load(self) -> None:
+        if not os.path.isfile(self.path):
+            return
+        with open(self.path, "r", encoding="utf-8") as fh:
+            for line_no, line in enumerate(fh, 1):
+                if not line.strip():
+                    continue
+                try:
+                    event = json.loads(line)
+                    self._apply(event)
+                    self._events.append(event)
+                except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+                    raise ValueError(f"Invalid memory ledger event at {self.path}:{line_no}: {exc}") from exc
+
+    def _append(self, event: Dict[str, Any]) -> Dict[str, Any]:
+        event = {"event_id": uuid.uuid4().hex, "at": _now(), **event}
+        with self._lock:
+            with open(self.path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(event, ensure_ascii=False, sort_keys=True, default=str) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            self._apply(event)
+            self._events.append(event)
+            return dict(self._records.get(event.get("memory_id") or event.get("record", {}).get("id", ""), {}))
+
+    def _apply(self, event: Dict[str, Any]) -> None:
+        op = event["op"]
+        if op == "propose":
+            record = dict(event["record"])
+            record.update(status="candidate", created_at=event["at"], updated_at=event["at"])
+            self._records[record["id"]] = record
+        elif op == "confirm":
+            record = self._records[event["memory_id"]]
+            record.update(status="active", confirmed_at=event["at"], updated_at=event["at"])
+        elif op == "supersede":
+            old = self._records[event["memory_id"]]
+            replacement = event["replacement"]
+            effective_at = replacement.get("valid_from") or event["at"]
+            old_until = old.get("valid_until")
+            if not old_until or effective_at < old_until:
+                old_until = effective_at
+            old.update(status="superseded", superseded_by=replacement["id"],
+                       superseded_at=event["at"], valid_until=old_until, updated_at=event["at"])
+            replacement = dict(event["replacement"])
+            replacement.update(status="active", created_at=event["at"], confirmed_at=event["at"], updated_at=event["at"])
+            self._records[replacement["id"]] = replacement
+        elif op == "retract":
+            record = self._records[event["memory_id"]]
+            record.update(status="retracted", retraction_reason=event.get("reason", ""), updated_at=event["at"])
+        else:
+            raise ValueError(f"Unknown memory event operation: {op}")
+
+    @staticmethod
+    def _new_record(content: str, kind: str, source_refs: Iterable[str], confidence: float,
+                    valid_from: Optional[str], valid_until: Optional[str], tags: Iterable[str]) -> Dict[str, Any]:
+        content = str(content or "").strip()
+        kind = str(kind or "fact").strip().lower()
+        refs = list(dict.fromkeys(str(ref).strip() for ref in (source_refs or []) if str(ref).strip()))
+        if not content:
+            raise ValueError("Memory content must not be empty.")
+        if kind not in _MEMORY_TYPES:
+            raise ValueError(f"Memory type must be one of: {', '.join(sorted(_MEMORY_TYPES))}.")
+        if not refs:
+            raise ValueError("At least one source reference is required for an evidence-backed memory.")
+        confidence = float(confidence)
+        if not 0.0 <= confidence <= 1.0:
+            raise ValueError("Confidence must be between 0 and 1.")
+        return {
+            "id": uuid.uuid4().hex,
+            "content": content,
+            "type": kind,
+            "source_refs": refs,
+            "confidence": confidence,
+            "valid_from": valid_from,
+            "valid_until": valid_until,
+            "tags": list(dict.fromkeys(str(tag).strip() for tag in (tags or []) if str(tag).strip())),
+        }
+
+    def propose(self, content: str, kind: str = "fact", source_refs: Optional[Iterable[str]] = None,
+                confidence: float = 0.5, valid_from: Optional[str] = None,
+                valid_until: Optional[str] = None, tags: Optional[Iterable[str]] = None) -> Dict[str, Any]:
+        record = self._new_record(content, kind, source_refs or [], confidence, valid_from, valid_until, tags or [])
+        self._append({"op": "propose", "record": record})
+        return self.get(record["id"])
+
+    def confirm(self, memory_id: str) -> Dict[str, Any]:
+        with self._lock:
+            record = self._records.get(memory_id)
+            if not record:
+                raise KeyError(f"Unknown memory id: {memory_id}")
+            if record["status"] == "active":
+                return dict(record)
+            if record["status"] != "candidate":
+                raise ValueError(f"Cannot confirm a {record['status']} memory.")
+            self._append({"op": "confirm", "memory_id": memory_id})
+            return self.get(memory_id)
+
+    def supersede(self, memory_id: str, content: str, kind: Optional[str] = None,
+                  source_refs: Optional[Iterable[str]] = None, confidence: float = 0.8,
+                  valid_from: Optional[str] = None, valid_until: Optional[str] = None,
+                  tags: Optional[Iterable[str]] = None) -> Dict[str, Any]:
+        with self._lock:
+            old = self._records.get(memory_id)
+            if not old:
+                raise KeyError(f"Unknown memory id: {memory_id}")
+            if old["status"] != "active":
+                raise ValueError("Only an active memory can be superseded.")
+            replacement = self._new_record(content, kind or old["type"], source_refs or old["source_refs"],
+                                           confidence, valid_from, valid_until, tags or old["tags"])
+            replacement["supersedes"] = memory_id
+            self._append({"op": "supersede", "memory_id": memory_id, "replacement": replacement})
+            return self.get(replacement["id"])
+
+    def retract(self, memory_id: str, reason: str = "") -> Dict[str, Any]:
+        with self._lock:
+            record = self._records.get(memory_id)
+            if not record:
+                raise KeyError(f"Unknown memory id: {memory_id}")
+            if record["status"] not in ("candidate", "active"):
+                raise ValueError(f"Cannot retract a {record['status']} memory.")
+            self._append({"op": "retract", "memory_id": memory_id, "reason": str(reason)[:1000]})
+            return self.get(memory_id)
+
+    def get(self, memory_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            record = self._records.get(memory_id)
+            return dict(record) if record else None
+
+    def list(self, status: Optional[str] = None, kind: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._lock:
+            records = [dict(record) for record in self._records.values()
+                       if (status is None or record["status"] == status)
+                       and (kind is None or record["type"] == kind)]
+        return sorted(records, key=lambda item: (item.get("updated_at", ""), item["id"]), reverse=True)
+
+    def search(self, query: str, top_k: int = 5, include_candidates: bool = False,
+               as_of: Optional[str] = None) -> List[Dict[str, Any]]:
+        query_tokens = _tokens(query)
+        if not query_tokens:
+            return []
+        allowed = {"active", "candidate"} if include_candidates else {"active"}
+        point = _parse_time(as_of or _now())
+        results = []
+        with self._lock:
+            records = [dict(record) for record in self._records.values()]
+        for record in records:
+            historical = bool(as_of and record["status"] == "superseded")
+            if record["status"] not in allowed and not historical:
+                continue
+            if record.get("valid_from") and _parse_time(record["valid_from"]) > point:
+                continue
+            if record.get("valid_until") and _parse_time(record["valid_until"]) <= point:
+                continue
+            text = " ".join([record["content"], record["type"], *record.get("tags", [])])
+            haystack = set(_tokens(text))
+            query_numbers = {token for token in query_tokens if any(char.isdigit() for char in token)}
+            record_numbers = {token for token in haystack if any(char.isdigit() for char in token)}
+            if query_numbers and not query_numbers.intersection(record_numbers):
+                continue
+            overlap = sum(1 for token in query_tokens if token in haystack)
+            if not overlap:
+                continue
+            phrase_bonus = 0.25 if query.casefold().strip() in record["content"].casefold() else 0.0
+            record["recall_score"] = round((overlap / len(query_tokens)) + phrase_bonus, 4)
+            results.append(record)
+        results.sort(key=lambda item: (item["recall_score"], item.get("confidence", 0.0), item.get("updated_at", "")), reverse=True)
+        return results[:max(0, min(int(top_k), 100))]
+
+    @property
+    def event_count(self) -> int:
+        return len(self._events)

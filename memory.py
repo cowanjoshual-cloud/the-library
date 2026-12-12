@@ -28,6 +28,8 @@ from collections import Counter
 from difflib import SequenceMatcher
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from memory_ledger import MemoryLedger
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -547,6 +549,7 @@ class TheLibraryMemory:
         self.knowledge_dir = os.path.join(self.storage_dir, "knowledge")
         self.archive_dir = os.path.join(self.storage_dir, "archive")
         self.graph_state_path = os.path.join(self.storage_dir, "graph_state.json")
+        self.ledger = MemoryLedger(os.path.join(self.storage_dir, "memory_records.jsonl"))
 
         self.HALF_LIFE_HOURS = half_life_hours
 

@@ -1123,20 +1123,23 @@ class MemoryPanel(BasePanel):
             name="Memory & Document Library",
             description="Recalls and synthesizes episodic memory; searches and manages persistent document sources.",
             capabilities=["memory_hotload", "folio_create", "memory_recall", "memory_synthesize",
-                          "document_search", "document_sources", "document_index", "ai_completion"]
+                          "memory_evolve", "document_search", "document_sources", "document_index", "ai_completion"]
         )
         self.memory, self.gateway, self.document_rag = memory, gateway, document_rag
         self._working = []
 
-    def _format_hits(self, memories, documents):
+    def _format_hits(self, memories, documents, claims=None):
         lines = []
         for item in memories:
             lines.append(f"- Memory {item.get('entry_id') or item.get('id', '?')}: {str(item.get('content') or item.get('summary') or '')[:260]}")
+        for item in claims or []:
+            refs = ", ".join(item.get("source_refs", []))
+            lines.append(f"- Curated {item.get('type', 'memory')} [{item.get('id')}]: {item.get('content')} (sources: {refs})")
         for item in documents:
             lines.append(f"- {item.get('path') or item.get('source')} (chunk {item.get('chunk_index', 0)}): {str(item.get('text') or item.get('content') or '')[:500]}")
         return "\n".join(lines) or "No matching memories or documents."
 
-    def _answer(self, query, memories, documents, soul_context=""):
+    def _answer(self, query, memories, documents, soul_context="", claims=None):
         evidence = []
         for item in memories:
             body = item.get("content") or item.get("summary") or item.get("title") or ""
@@ -1146,6 +1149,12 @@ class MemoryPanel(BasePanel):
             evidence.append(
                 f"Document [{item.get('path') or item.get('source')}#chunk-{item.get('chunk_index', 0)}]: "
                 f"{str(item.get('text') or item.get('content') or '')[:900]}"
+            )
+        for item in claims or []:
+            evidence.append(
+                f"Curated memory [{item.get('id')}], type={item.get('type')}, "
+                f"confidence={item.get('confidence')}, sources={', '.join(item.get('source_refs', []))}: "
+                f"{item.get('content')}"
             )
         if not evidence:
             return "I could not find relevant material in the indexed memories or documents."
@@ -1180,14 +1189,68 @@ class MemoryPanel(BasePanel):
                     "data": {"working_count": len(self._working), "entry": record},
                     "functioning": "Captured the current memory checkpoint."}
         active_id = (context or {}).get("entry_id")
+        ledger = getattr(self.memory, "ledger", None)
+        if action == "memory_propose":
+            if ledger is None:
+                return {"origin": "memory", "status": "error", "data": {"error": "Typed memory ledger is unavailable."}}
+            refs = data.get("source_refs") or ([f"folio:{active_id}"] if active_id else [])
+            if isinstance(refs, str):
+                refs = [refs]
+            try:
+                record = ledger.propose(data.get("content") or query, kind=data.get("type", "fact"),
+                                       source_refs=refs, confidence=data.get("confidence", 0.5),
+                                       valid_from=data.get("valid_from"), valid_until=data.get("valid_until"),
+                                       tags=data.get("tags", []))
+            except (TypeError, ValueError) as exc:
+                return {"origin": "memory", "status": "error", "data": {"error": str(exc)}}
+            return {"origin": "memory", "status": "success", "data": {"record": record, "result": record},
+                    "functioning": f"Proposed a source-linked {record['type']} memory for review."}
+        if action == "memory_confirm":
+            try:
+                record = ledger.confirm(str(data.get("memory_id", "")))
+            except (KeyError, ValueError) as exc:
+                return {"origin": "memory", "status": "error", "data": {"error": str(exc)}}
+            return {"origin": "memory", "status": "success", "data": {"record": record, "result": record},
+                    "functioning": "Confirmed a candidate memory; the original evidence remains linked."}
+        if action == "memory_supersede":
+            try:
+                refs = data.get("source_refs")
+                if isinstance(refs, str):
+                    refs = [refs]
+                record = ledger.supersede(str(data.get("memory_id", "")), data.get("content") or query,
+                                          kind=data.get("type"), source_refs=refs,
+                                          confidence=data.get("confidence", 0.8),
+                                          valid_from=data.get("valid_from"), valid_until=data.get("valid_until"),
+                                          tags=data.get("tags"))
+            except (KeyError, TypeError, ValueError) as exc:
+                return {"origin": "memory", "status": "error", "data": {"error": str(exc)}}
+            return {"origin": "memory", "status": "success", "data": {"record": record, "result": record},
+                    "functioning": "Superseded the prior claim without deleting its history."}
+        if action == "memory_retract":
+            try:
+                record = ledger.retract(str(data.get("memory_id", "")), data.get("reason", ""))
+            except (KeyError, ValueError) as exc:
+                return {"origin": "memory", "status": "error", "data": {"error": str(exc)}}
+            return {"origin": "memory", "status": "success", "data": {"record": record, "result": record},
+                    "functioning": "Retracted this memory from normal recall; its evidence and event history remain."}
+        if action == "memory_list":
+            records = ledger.list(status=data.get("status"), kind=data.get("type")) if ledger else []
+            return {"origin": "memory", "status": "success", "data": {"records": records, "result": records},
+                    "functioning": f"Listed {len(records)} typed memory records."}
+        if action == "memory_search":
+            records = ledger.search(query, top_k=int(data.get("top_k", 5)),
+                                    include_candidates=bool(data.get("include_candidates", False))) if ledger and query else []
+            return {"origin": "memory", "status": "success", "data": {"query": query, "records": records, "result": records},
+                    "functioning": f"Found {len(records)} source-linked typed memories."}
         if action in ("recall", "answer"):
             memories = self.memory.recall(query, depth=1, top_k=5, exclude_entry_id=active_id) if self.memory and query else []
             documents = self.document_rag.search(query, top_k=5, exclude_entry_id=active_id) if self.document_rag and query else []
-            answer = self._answer(query, memories, documents, data.get("soul_context", "")) if action == "answer" else ""
+            claims = ledger.search(query, top_k=5) if ledger and query else []
+            answer = self._answer(query, memories, documents, data.get("soul_context", ""), claims) if action == "answer" else ""
             return {"origin": "memory", "status": "success",
-                    "data": {"query": query, "results": memories, "documents": documents,
-                             "answer": answer, "result": answer or self._format_hits(memories, documents)},
-                    "functioning": f"Retrieved {len(memories)} memory records and {len(documents)} document passages."}
+                    "data": {"query": query, "results": memories, "claims": claims, "documents": documents,
+                             "answer": answer, "result": answer or self._format_hits(memories, documents, claims)},
+                    "functioning": f"Retrieved {len(memories)} folios, {len(claims)} typed memories and {len(documents)} document passages."}
         if action == "search_documents":
             hits = self.document_rag.search(query, top_k=int(data.get("top_k", 8)), exclude_entry_id=active_id) if self.document_rag else []
             return {"origin": "memory", "status": "success",
@@ -1219,7 +1282,9 @@ class MemoryPanel(BasePanel):
             if self.document_rag:
                 result["document_index"] = self.document_rag.status()
             return {"origin": "memory", "status": "success", "data": result,
-                    "functioning": "Reported memory and document-index state."}
+                    "typed_memory": {"records": len(self.memory.ledger.list()) if getattr(self.memory, "ledger", None) else 0,
+                                 "events": self.memory.ledger.event_count if getattr(self.memory, "ledger", None) else 0},
+                "functioning": "Reported memory and document-index state."}
         return {"origin": "memory", "status": "error", "data": {"error": f"unknown action: {action}"},
                 "functioning": "Unknown Memory Panel action."}
 

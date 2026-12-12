@@ -1,5 +1,5 @@
 {
-  "current_phase": "Continuous stateless memory, Soul, and document RAG — implemented and verified",
+  "current_phase": "Evidence-backed typed memory and reversible provenance (phase 1 complete)",
   "tasks": [
     {
       "id": 1,
@@ -140,6 +140,31 @@
       "id": 28,
       "description": "Verify persistence, document roots, Soul state, stateless calls, and access defaults.",
       "status": "completed"
+    },
+    {
+      "id": 29,
+      "description": "Add a provenance-linked typed memory ledger with durable append-only lifecycle events.",
+      "status": "completed"
+    },
+    {
+      "id": 30,
+      "description": "Expose propose, confirm, supersede, retract, list, and search through the Memory panel; include active typed memories in recall and answers.",
+      "status": "completed"
+    },
+    {
+      "id": 31,
+      "description": "Preserve prior claims for valid-time queries and keep candidates out of ordinary recall until confirmed.",
+      "status": "completed"
+    },
+    {
+      "id": 32,
+      "description": "Add lifecycle, provenance, replay, supersession, and Memory-panel integration tests.",
+      "status": "completed"
+    },
+    {
+      "id": 33,
+      "description": "Add hybrid semantic and lexical retrieval, outcome-based utility signals, and multi-trajectory memory benchmarks.",
+      "status": "planned"
     }
   ]
 }
