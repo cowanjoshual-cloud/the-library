@@ -3,6 +3,7 @@ from typing import Any, Dict, List, Optional
 import json
 import re
 import os
+import urllib.request  # shared provider transport hook for existing integrations
 from gateway import ToolGateway
 from panels import PanelRegistry, BasePanel
 from memory import LibraryEntry
