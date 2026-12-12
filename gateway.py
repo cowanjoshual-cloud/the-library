@@ -1,4 +1,4 @@
-from model_defaults import default_model, role_model
+from model_defaults import compatible_api_key, compatible_base_url, default_model, role_model
 from typing import List, Dict, Any, Optional
 import os
 import sys
@@ -561,57 +561,78 @@ class ToolGateway:
         return {"status": "success", "path": path, "bytes_written": len(content)}
 
     def _do_ai_completion(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Queries local Ollama instance for local reasoning/distillation.
-
-        Uses /api/chat (works for both chat-tuned and base models, unlike
-        /api/generate which returns empty for some chat templates).
-        """
+        """Call the explicitly configured provider without silently switching models."""
         prompt = params.get("prompt", "")
-        model = params.get("model") or role_model("universal")
+        compatible_base = compatible_base_url()
+        compatible_override = os.environ.get("LIBRARY_OPENAI_COMPATIBLE_MODEL", "").strip()
+        model = (compatible_override or params.get("model") or role_model("universal")) if compatible_base else (params.get("model") or role_model("universal"))
         temperature = params.get("temperature", 0.0)
-        think = params.get("think", False)
-        num_predict = params.get("num_predict", 300)
+        num_predict = int(params.get("num_predict", 300))
 
-        options = {
-            "temperature": temperature,
-            "num_predict": num_predict,
-        }
-        # Only pass num_ctx if caller or dynamic optimizer profile explicitly specified it
-        if "num_ctx" in params and params["num_ctx"]:
-            options["num_ctx"] = int(params["num_ctx"])
-
-        body = {
-            "model": model,
-            "stream": False,
-            "think": think,
-            "options": options,
-            "messages": [{"role": "user", "content": prompt}],
-        }
         try:
+            if compatible_base:
+                if not model:
+                    return {"error": "No model is available from the configured OpenAI-compatible provider.", "fallback": False}
+                body = {
+                    "model": model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": temperature,
+                    "max_tokens": num_predict,
+                    "stream": False,
+                }
+                headers = {"Content-Type": "application/json"}
+                api_key = compatible_api_key()
+                if api_key:
+                    headers["Authorization"] = f"Bearer {api_key}"
+                endpoint = f"{compatible_base}/chat/completions"
+                req = urllib.request.Request(
+                    endpoint, data=json.dumps(body).encode("utf-8"), headers=headers
+                )
+                with urllib.request.urlopen(req, timeout=300) as response:
+                    payload = json.loads(response.read().decode("utf-8"))
+                choices = payload.get("choices") or []
+                message = choices[0].get("message", {}) if choices else {}
+                answer = message.get("content") or ""
+                if isinstance(answer, list):
+                    answer = "".join(
+                        str(part.get("text", "")) for part in answer if isinstance(part, dict)
+                    )
+                answer = str(answer).strip()
+                return {
+                    "status": "success", "provider": "openai-compatible",
+                    "model": payload.get("model") or model, "response": answer,
+                }
+
+            # Default provider remains Ollama unless an OpenAI-compatible URL is set.
+            options = {"temperature": temperature, "num_predict": num_predict}
+            if "num_ctx" in params and params["num_ctx"]:
+                options["num_ctx"] = int(params["num_ctx"])
+            body = {
+                "model": model,
+                "stream": False,
+                "think": params.get("think", False),
+                "options": options,
+                "messages": [{"role": "user", "content": prompt}],
+            }
             req = urllib.request.Request(
                 "http://localhost:11434/api/chat",
                 data=json.dumps(body).encode("utf-8"),
                 headers={"Content-Type": "application/json"}
             )
             with urllib.request.urlopen(req, timeout=300) as response:
-                res = json.loads(response.read().decode("utf-8"))
-            message = res.get("message", {})
+                payload = json.loads(response.read().decode("utf-8"))
+            message = payload.get("message", {})
             answer = (message.get("content") or "").strip()
             thinking = (message.get("thinking") or "").strip()
             if not answer and thinking:
-                # If content is empty but model thought, extract clean answer from thinking
-                lines = [l.strip() for l in thinking.split("\n") if l.strip()]
+                lines = [line.strip() for line in thinking.split("\n") if line.strip()]
                 answer = lines[-1] if lines else thinking
-            # Strip any residual <think> tags if model emitted them in content
             if "<think>" in answer:
                 answer = re.sub(r'<think>.*?</think>', '', answer, flags=re.DOTALL).strip()
-            return {
-                "status": "success",
-                "model": model,
-                "response": answer
-            }
-        except Exception as e:
-            return {"error": f"Ollama completion failed: {e}", "fallback": True}
+            return {"status": "success", "provider": "ollama", "model": model, "response": answer}
+        except Exception as exc:
+            provider = "OpenAI-compatible" if compatible_base_url() else "Ollama"
+            return {"error": f"{provider} completion failed: {exc}", "fallback": False}
 
     def _do_text_analyze(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Analyzes basic text statistics."""

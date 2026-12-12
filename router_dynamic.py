@@ -1,14 +1,11 @@
-from model_defaults import default_model, role_model
+from model_defaults import role_model
 from typing import Any, Dict, List, Optional
 import json
 import re
-import urllib.request
 import os
 from gateway import ToolGateway
 from panels import PanelRegistry, BasePanel
 from memory import LibraryEntry
-
-OLLAMA_BASE_URL = "http://localhost:11434"
 
 # Trailing conversational filler that is not part of a shell command.
 _CMD_FILLER = [
@@ -379,7 +376,7 @@ class DynamicRouter:
     ) -> Dict[str, Any]:
         """
         Uses the local LLM to inspect the active entry and output a structured decision.
-        Includes a deterministic fallback if Ollama is unresponsive or busy.
+        Includes a deterministic fallback if the configured model provider is unresponsive or busy.
         """
         # Each router transition is a fresh single-turn LLM request. Deterministic
         # routing is the offline fallback and never resumes a model conversation.
@@ -397,7 +394,7 @@ class DynamicRouter:
         """Ask the fast router LLM (role 'router', e.g. lfm3) to pick the next
         panel for an ambiguous first-step case. Returns a decision dict, or None
         on any failure so the caller falls back to the deterministic decision.
-        Uses /api/chat with a generous timeout to cover a cold model load."""
+        Uses the configured gateway provider with a generous timeout to cover a cold model load."""
         panel_descriptions = "\n".join(
             f"- {p['id']}: {p.get('description', '')[:120]} "
             f"[{', '.join(p.get('capabilities', []))}]"
@@ -433,25 +430,17 @@ class DynamicRouter:
             "\"action\": \"action_name\", \"input_payload\": {}}. "
             "When complete, set is_complete=true and provide synthesis."
         )
-        body = {
-            "model": self.model_name,
-            "stream": False,
-            "think": False,
-            "options": {"temperature": 0.0, "num_predict": 200},
-            "messages": [{"role": "user", "content": prompt}],
-        }
         try:
-            req = urllib.request.Request(
-                "http://localhost:11434/api/chat",
-                data=json.dumps(body).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(req, timeout=300) as response:
-                res = json.loads(response.read().decode("utf-8"))
-            msg = res.get("message", {})
-            content = (msg.get("content") or "").strip()
-            if not content and msg.get("thinking"):
-                content = msg.get("thinking").strip()
+            result = self.gateway.execute("library_core", "ai_completion", {
+                "model": self.model_name,
+                "prompt": prompt,
+                "temperature": 0.0,
+                "num_predict": 200,
+            })
+            if "error" in result:
+                print(f" [AutonomousRouter] LLM reflection note: {result['error']}. Using deterministic decision.")
+                return None
+            content = str(result.get("response") or "").strip()
             m = re.search(r'\{.*\}', content, re.DOTALL)
             if m:
                 decision = json.loads(m.group(0))
@@ -919,30 +908,22 @@ class DynamicRouter:
             f"Library Soul and current location:\n{soul_context[:900] or '(not loaded)'}\n\n"
             f"Request: {user_prompt}\n\nEvidence:\n{ev}\n\nFinal answer:"
         )
-        body = {
-            "model": self._synth_model,
-            "stream": False,
-            "think": False,
-            "options": {"temperature": 0.2, "num_predict": 350},
-            "messages": [{"role": "user", "content": user}],
-        }
         try:
-            req = urllib.request.Request(
-                "http://localhost:11434/api/chat",
-                data=json.dumps(body).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(req, timeout=300) as response:
-                res = json.loads(response.read().decode("utf-8"))
-            msg = res.get("message", {})
-            content = (msg.get("content") or "").strip()
-            if not content and msg.get("thinking"):
-                content = msg.get("thinking").strip()
+            result = self.gateway.execute("library_core", "ai_completion", {
+                "model": self._synth_model,
+                "prompt": user,
+                "temperature": 0.2,
+                "num_predict": 350,
+            })
+            if "error" in result:
+                print(f" [AutonomousRouter] Synthesis note: {result['error']}. Keeping raw answer.")
+                return None
+            content = str(result.get("response") or "").strip()
             if "<think>" in content:
                 content = re.sub(r'<think>.*?</think>', '', content, flags=re.DOTALL).strip()
             return content or None
-        except Exception as e:
-            print(f" [AutonomousRouter] Synthesis note: {e}. Keeping raw answer.")
+        except Exception as exc:
+            print(f" [AutonomousRouter] Synthesis note: {exc}. Keeping raw answer.")
             return None
 
     def _extract_latest_result(self, entry: LibraryEntry) -> str:

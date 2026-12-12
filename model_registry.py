@@ -2,9 +2,10 @@ from typing import Any, Dict, List, Optional
 import os
 import json
 import urllib.request
+from model_defaults import compatible_api_key, compatible_base_url
 
 class ModelRegistry:
-    """Dynamic registry for all local LLM models on the system (Ollama + local GGUFs)."""
+    """Dynamic registry for Ollama, configured OpenAI-compatible providers, and local GGUFs."""
     def __init__(self, ollama_url: str = "http://localhost:11434"):
         self.ollama_url = ollama_url
         self.models: List[Dict[str, Any]] = []
@@ -41,7 +42,32 @@ class ModelRegistry:
         except Exception as e:
             print(f" [ModelRegistry] Warning: Could not reach Ollama at {self.ollama_url}: {e}")
 
-        # 2. Discover local GGUF models in Hermes directory
+        # 2. Discover explicitly configured OpenAI-compatible models.
+        compatible_base = compatible_base_url()
+        if compatible_base:
+            headers = {}
+            api_key = compatible_api_key()
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+            try:
+                req = urllib.request.Request(f"{compatible_base}/models", headers=headers)
+                with urllib.request.urlopen(req, timeout=5) as response:
+                    data = json.loads(response.read().decode("utf-8"))
+                for item in data.get("data", data.get("models", [])):
+                    name = str(item.get("id") or item.get("name") or "").strip()
+                    if not name or any(m["name"] == name and m.get("source") == "openai_compatible" for m in self.models):
+                        continue
+                    self.models.append({
+                        "name": name,
+                        "source": "openai_compatible",
+                        "path": f"{compatible_base}/models",
+                        "capabilities": self._infer_ollama_capabilities(name, "", []),
+                        "details": item,
+                    })
+            except Exception as exc:
+                print(f" [ModelRegistry] Warning: Could not reach configured OpenAI-compatible provider: {exc}")
+
+        # 3. Discover local GGUF models in Hermes directory
         model_dir = "/home/josh/.hermes/models/"
         if os.path.exists(model_dir):
             for root, _, files in os.walk(model_dir):

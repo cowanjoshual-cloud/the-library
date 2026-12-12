@@ -1,4 +1,4 @@
-from model_defaults import default_model
+from model_defaults import compatible_base_url, default_model, list_models
 """Professional web GUI for The Library agent.
 
 Run:  python3 gui.py   -> http://localhost:8765
@@ -925,6 +925,8 @@ async def api_chat(req: Request):
 @app.get("/api/chat/model")
 def api_chat_model_get():
     m = _load_chat_model() or getattr(lib, "chat_model", None) or default_model()
+    if compatible_base_url() and (os.environ.get("LIBRARY_OPENAI_COMPATIBLE_MODEL") or m not in list_models()):
+        m = default_model()
     lib.chat_model = m
     return {"model": m}
 
@@ -932,6 +934,11 @@ def api_chat_model_get():
 async def api_chat_model_set(req: Request):
     data = await req.json()
     m = data.get("model", getattr(lib, "chat_model", None) or default_model())
+    pinned_model = os.environ.get("LIBRARY_OPENAI_COMPATIBLE_MODEL", "").strip()
+    if compatible_base_url() and pinned_model and m != pinned_model:
+        return JSONResponse({"error": "Model selection is pinned by LIBRARY_OPENAI_COMPATIBLE_MODEL."}, status_code=400)
+    if compatible_base_url() and m not in list_models() and m != default_model():
+        return JSONResponse({"error": "Model is not available from the configured provider."}, status_code=400)
     lib.chat_model = m
     _save_chat_model(m)
     return {"ok": True, "model": lib.chat_model}
@@ -1012,14 +1019,7 @@ def api_activity_recent(pid: str, limit: int = 50):
 
 @app.get("/api/models")
 def api_models():
-    import urllib.request, json
-    try:
-        req = urllib.request.Request("http://localhost:11434/api/tags")
-        with urllib.request.urlopen(req, timeout=10) as r:
-            data = json.loads(r.read())
-        return [m["name"] for m in data.get("models", [])]
-    except Exception as e:
-        return {"error": str(e)}
+    return list_models()
 
 @app.get("/api/panel/{pid}/code")
 def api_panel_code(pid: str):
@@ -1171,21 +1171,16 @@ async def api_panel_test_model(pid: str, req: Request):
     prompt = data.get("input") or data.get("prompt") or ""
     if not model:
         return JSONResponse({"error": "model required"}, status_code=400)
-    import urllib.request, json as _j, time as _t
+    import time as _t
     t0 = _t.time()
-    body = {"model": model, "stream": False, "think": False,
-            "options": {"temperature": 0.2, "num_predict": 200},
-            "messages": [{"role": "user", "content": f"Panel {pid} test: {prompt}"}]}
-    try:
-        req2 = urllib.request.Request("http://localhost:11434/api/chat",
-                                     data=_j.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req2, timeout=45) as r:
-            res = _j.loads(r.read())
-        content = (res.get("message", {}).get("content") or "").strip()
-        return {"ok": True, "model": model, "response": content, "elapsed_ms": int((_t.time()-t0)*1000)}
-    except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+    result = lib.gateway.execute("library_core", "ai_completion", {
+        "model": model, "prompt": f"Panel {pid} test: {prompt}",
+        "temperature": 0.2, "num_predict": 200,
+    })
+    if "error" in result:
+        return JSONResponse({"error": result["error"]}, status_code=500)
+    return {"ok": True, "model": model, "response": result.get("response", ""),
+            "elapsed_ms": int((_t.time() - t0) * 1000)}
 
 
 if __name__ == "__main__":

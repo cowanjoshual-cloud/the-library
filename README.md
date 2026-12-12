@@ -163,6 +163,9 @@ Additional roots are saved in library/document_sources.json. SQLite FTS5 is used
 | LIBRARY_ALLOW_TERMINAL_EXECUTION | Inherit open access | Set to 0 to disable gateway shell execution or 1 to enable it. |
 | LIBRARY_DOCUMENT_ROOTS | empty | Path-separated additional persistent document roots. |
 | LIBRARY_RAG_MAX_FILE_BYTES | 8 MiB | Maximum source file size indexed by document RAG. |
+| LIBRARY_OPENAI_COMPATIBLE_BASE_URL | unset | Opt in to an OpenAI-compatible API base such as `http://localhost:18435/v1`; unset keeps Ollama as the completion provider. |
+| LIBRARY_OPENAI_COMPATIBLE_API_KEY | unset | Optional bearer credential for the configured provider; keep it in the process environment or secret manager, never in Git. |
+| LIBRARY_OPENAI_COMPATIBLE_MODEL | unset | Optional explicit model ID; otherwise configured role IDs are matched against `/models`, then the first discovered model is used. |
 
 The Soul panel reloads the Library identity and self-editing guide at every transition, while each model call receives only a compact location/task state and a few ranked evidence passages. The full codebase and guide are searchable without being dumped into every prompt.
 ---
@@ -188,14 +191,14 @@ Observed on the P920 with the current code: for 8 variants, the current source r
 
 ## 🤖 Model Endpoints
 
-The current `ToolGateway` AI completion path uses Ollama `/api/chat` at `http://localhost:11434`. The llama.cpp endpoint below is an example from the author's host, but the current gateway does not connect to that endpoint; a separately configured OpenAI-compatible provider is still needed for that deployment. Point panels at models supported by the active provider in `config/model_roles.json` and `config/panel_models.json`.
+The `ToolGateway` defaults to Ollama `/api/chat` at `http://localhost:11434`. Set `LIBRARY_OPENAI_COMPATIBLE_BASE_URL` to opt into an OpenAI-compatible `/v1` provider; optional bearer credentials stay outside the repository. Model discovery and the GUI selector follow the configured provider. Set `LIBRARY_OPENAI_COMPATIBLE_MODEL` to pin one model across roles, or map provider model IDs in both `config/model_roles.json` and `config/panel_models.json`. The gateway will not silently substitute a different model when an explicit panel model ID is invalid.
 
 | Endpoint | Port | Notes |
 | :--- | :--- | :--- |
-| Ollama | 11434 | Current `ToolGateway` completion and model-discovery endpoint |
-| llama.cpp server | 18435 | Host-specific OpenAI-compatible `/v1` example; not currently wired into `ToolGateway` |
+| Ollama | 11434 | Default `ToolGateway` completion provider; remains available when the optional provider is unset |
+| llama.cpp server | 18435 | Host-specific OpenAI-compatible `/v1` example; opt in with `LIBRARY_OPENAI_COMPATIBLE_BASE_URL` |
 
-Keep any API key outside the repository (environment variable or secret manager). Do not assume an OpenAI-compatible endpoint is usable by The Library until provider integration is configured.
+Keep any API key outside the repository (environment variable or secret manager). The adapter does not reuse credentials from a separately running model service; configure the URL, optional key, and model in The Library process environment.
 
 ---
 
