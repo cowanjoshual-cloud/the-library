@@ -83,7 +83,7 @@ class MemoryLedger:
                 os.fsync(fh.fileno())
             self._apply(event)
             self._events.append(event)
-            return dict(self._records.get(event.get("memory_id") or event.get("record", {}).get("id", ""), {}))
+            return copy.deepcopy(self._records.get(event.get("memory_id") or event.get("record", {}).get("id", ""), {}))
 
     def _apply(self, event: Dict[str, Any]) -> None:
         op = event["op"]
@@ -245,10 +245,10 @@ class MemoryLedger:
 
     def list(self, status: Optional[str] = None, kind: Optional[str] = None) -> List[Dict[str, Any]]:
         with self._lock:
-            records = [dict(record) for record in self._records.values()
-                       if (status is None or record["status"] == status)
-                       and (kind is None or record["type"] == kind)]
-        return sorted(copy.deepcopy(records), key=lambda item: (item.get("updated_at", ""), item["id"]), reverse=True)
+            records = copy.deepcopy([record for record in self._records.values()
+                                     if (status is None or record["status"] == status)
+                                     and (kind is None or record["type"] == kind)])
+        return sorted(records, key=lambda item: (item.get("updated_at", ""), item["id"]), reverse=True)
 
     def search(self, query: str, top_k: int = 5, include_candidates: bool = False,
                as_of: Optional[str] = None) -> List[Dict[str, Any]]:
