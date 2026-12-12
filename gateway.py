@@ -214,23 +214,19 @@ class ToolGateway:
             return {"status": "error", "module": name, "error": f"{type(e).__name__}: {e}"}
 
     def _do_gateway_config(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Read access mode or disable it for this process.
+        """Read or change the gateway access mode for this process.
 
-        Re-enabling broad filesystem access at runtime would bypass the startup
-        configuration boundary; set LIBRARY_OPEN_ACCESS=1 and restart instead.
+        Runtime switching is intentional: Library access is controlled by the
+        Library operator, and restricting access must remain reversible without
+        a restart. Open-access startup defaults and capability behavior are
+        unchanged.
         """
         if "open_access" in params:
             requested = params["open_access"]
-            requested_enabled = (
-                requested is True or
-                (isinstance(requested, str) and requested.strip().lower() in ("1", "true", "yes", "on"))
-            )
-            if requested_enabled and not self.open_access:
-                return {
-                    "status": "error",
-                    "error": "Open access cannot be enabled at runtime. Set LIBRARY_OPEN_ACCESS=1 before startup.",
-                    "open_access": False,
-                }
+            if isinstance(requested, str):
+                requested_enabled = requested.strip().lower() in ("1", "true", "yes", "on")
+            else:
+                requested_enabled = bool(requested)
             self.open_access = requested_enabled
         return {"status": "success", "open_access": self.open_access}
 

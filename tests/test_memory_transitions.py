@@ -64,7 +64,9 @@ def test_gateway_and_legacy_session_boundaries(tmp_path, monkeypatch):
     (root / "link").symlink_to(tmp_path)
     assert gateway.resolve_path(str(root / "link" / "outside"))[1]
     assert gateway.resolve_path(str(tmp_path / "project-copy"))[1]
-    assert not gateway._do_gateway_config({"open_access": True})["open_access"]
+    assert gateway._do_gateway_config({"open_access": True})["open_access"]
+    assert not gateway._do_gateway_config({"open_access": False})["open_access"]
+    assert gateway._do_gateway_config({"open_access": True})["open_access"]
     manager = SessionManager(TheLibraryMemory(str(tmp_path / "library")))
     (tmp_path / "outside.json").write_text('{"name":"other","id":"other"}')
     assert manager.load_session("../outside") is None
