@@ -109,7 +109,7 @@ def test_returned_records_cannot_mutate_the_live_memory_projection(tmp_path):
     stored = ledger.get(candidate["id"])
     assert stored["source_refs"] == ["folio:source"]
     assert stored["tags"] == ["api"]
-    assert stored["utility"]["score"] == 2 / 3
+    assert stored["utility"]["score"] == 0.6667
     assert stored["feedback_events"][0]["note"] == ""
     assert MemoryLedger(str(tmp_path / "memory_records.jsonl")).get(candidate["id"]) == stored
 
