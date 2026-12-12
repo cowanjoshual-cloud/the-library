@@ -432,7 +432,8 @@ class DynamicRouter:
             "When complete, set is_complete=true and provide synthesis."
         )
         try:
-            result = self.gateway.execute("library_core", "ai_completion", {
+            gateway = getattr(self, "gateway", None) or ToolGateway()
+            result = gateway.execute("library_core", "ai_completion", {
                 "model": self.model_name,
                 "prompt": prompt,
                 "temperature": 0.0,
@@ -910,7 +911,8 @@ class DynamicRouter:
             f"Request: {user_prompt}\n\nEvidence:\n{ev}\n\nFinal answer:"
         )
         try:
-            result = self.gateway.execute("library_core", "ai_completion", {
+            gateway = getattr(self, "gateway", None) or ToolGateway()
+            result = gateway.execute("library_core", "ai_completion", {
                 "model": self._synth_model,
                 "prompt": user,
                 "temperature": 0.2,
