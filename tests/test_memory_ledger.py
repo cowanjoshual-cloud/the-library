@@ -94,6 +94,26 @@ def test_feedback_is_provenanced_and_smoothly_updates_utility(tmp_path):
     assert len(MemoryLedger(str(path)).get(candidate["id"])["feedback_events"]) == 2
 
 
+def test_returned_records_cannot_mutate_the_live_memory_projection(tmp_path):
+    ledger = MemoryLedger(str(tmp_path / "memory_records.jsonl"))
+    candidate = ledger.propose("The tool returns JSON", source_refs=["folio:source"], tags=["api"])
+    ledger.confirm(candidate["id"])
+    ledger.record_feedback(candidate["id"], True, "folio:task-1")
+
+    for record in (ledger.get(candidate["id"]), ledger.list()[0], ledger.search("tool JSON")[0]):
+        record["source_refs"].append("invented:source")
+        record["tags"].append("invented-tag")
+        record["utility"]["score"] = 0.0
+        record["feedback_events"][0]["note"] = "mutated outside ledger"
+
+    stored = ledger.get(candidate["id"])
+    assert stored["source_refs"] == ["folio:source"]
+    assert stored["tags"] == ["api"]
+    assert stored["utility"]["score"] == 2 / 3
+    assert stored["feedback_events"][0]["note"] == ""
+    assert MemoryLedger(str(tmp_path / "memory_records.jsonl")).get(candidate["id"]) == stored
+
+
 def test_claim_key_conflicts_require_explicit_supersession(tmp_path):
     ledger = MemoryLedger(str(tmp_path / "memory_records.jsonl"))
     first = ledger.propose("The active provider is llama.cpp", source_refs=["folio:one"],

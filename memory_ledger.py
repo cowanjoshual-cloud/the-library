@@ -5,6 +5,7 @@ typed claims as reversible events with links back to those source records.
 """
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import json
 import os
@@ -177,7 +178,7 @@ class MemoryLedger:
             if not record:
                 raise KeyError(f"Unknown memory id: {memory_id}")
             if record["status"] == "active":
-                return dict(record)
+                return copy.deepcopy(record)
             if record["status"] != "candidate":
                 raise ValueError(f"Cannot confirm a {record['status']} memory.")
             claim_key = record.get("claim_key")
@@ -240,14 +241,14 @@ class MemoryLedger:
     def get(self, memory_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
             record = self._records.get(memory_id)
-            return dict(record) if record else None
+            return copy.deepcopy(record) if record else None
 
     def list(self, status: Optional[str] = None, kind: Optional[str] = None) -> List[Dict[str, Any]]:
         with self._lock:
             records = [dict(record) for record in self._records.values()
                        if (status is None or record["status"] == status)
                        and (kind is None or record["type"] == kind)]
-        return sorted(records, key=lambda item: (item.get("updated_at", ""), item["id"]), reverse=True)
+        return sorted(copy.deepcopy(records), key=lambda item: (item.get("updated_at", ""), item["id"]), reverse=True)
 
     def search(self, query: str, top_k: int = 5, include_candidates: bool = False,
                as_of: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -258,7 +259,7 @@ class MemoryLedger:
         point = _parse_time(as_of or _now())
         results = []
         with self._lock:
-            records = [dict(record) for record in self._records.values()]
+            records = copy.deepcopy(list(self._records.values()))
         for record in records:
             historical = bool(as_of and record["status"] == "superseded")
             if record["status"] not in allowed and not historical:
